@@ -62,7 +62,7 @@ jobs:
             --name "音潮 AI 音乐创作" \
             --version "${CLAWHUB_VERSION}" \
             --categories creative,integrations \
-            --topics ai-music,text-to-music,lyrics-to-song,song-extension,yinchao \
+            --topics ai-music,text-to-music,lyrics-to-song,instrumental-music,yinchao \
             --source-repo "${GITHUB_REPOSITORY}" \
             --source-commit "${GITHUB_SHA}" \
             --source-ref "${GITHUB_REF}" \
@@ -88,7 +88,7 @@ jobs:
             --name "音潮 AI 音乐创作" \
             --version "${CLAWHUB_VERSION}" \
             --categories creative,integrations \
-            --topics ai-music,text-to-music,lyrics-to-song,song-extension,yinchao \
+            --topics ai-music,text-to-music,lyrics-to-song,instrumental-music,yinchao \
             --source-repo "${GITHUB_REPOSITORY}" \
             --source-commit "${GITHUB_SHA}" \
             --source-ref "${GITHUB_REF}" \

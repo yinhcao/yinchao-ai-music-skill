@@ -5,7 +5,7 @@
 [![Test](https://github.com/yinhcao/yinchao-ai-music-skill/actions/workflows/test.yml/badge.svg)](https://github.com/yinhcao/yinchao-ai-music-skill/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-通过[音潮开放平台](https://platform.yinchaoyongxian.com/?register_channel=github)，让 Codex、Claude Code 和其他 Agent 生成可播放的完整歌曲、纯音乐与 BGM，支持文字生成音乐、歌词谱曲、参考音频创作、歌曲续写和纯歌词创作。
+通过[音潮开放平台](https://platform.yinchaoyongxian.com/?register_channel=github)，让 Codex、Claude Code 和其他 Agent 生成可播放的完整歌曲、纯音乐与 BGM，支持文字生成音乐、歌词谱曲、参考音频创作和纯歌词创作。
 
 YinChao is an AI music Agent Skill and DeepSeek Harness plugin that generates playable songs, instrumentals, and BGM from prompts, lyrics, or reference audio.
 
@@ -63,11 +63,14 @@ dsh plugin --profile web remove yinchao-ai-music
 - 根据风格、情绪、主题或使用场景生成无人声的纯音乐或 BGM
 - 把已有歌词谱曲并演唱，默认保留原文
 - 参考 MP3、WAV、公开音频地址或音潮歌曲 ID 创作新歌
-- 从歌曲结尾或指定时间点继续创作和延长音乐
 - 仅在用户明确要求时单独创作歌名和歌词
 - 在长任务中保留任务 ID，避免中断后重复提交
 
-普通歌曲和纯音乐使用 YinChao v4.0。用户只说“写歌”时，Skill 默认生成两个完整歌曲版本；要求“纯音乐”“BGM”“无人声”或“伴奏”时改用纯音乐生成；只有明确要求“只写歌词”时才不生成音频。
+普通歌曲和纯音乐使用 YinChao v4.5。用户只说“写歌”时，Skill 默认生成两个完整歌曲版本；要求“纯音乐”“BGM”“无人声”或“伴奏”时改用纯音乐生成；只有明确要求“只写歌词”时才不生成音频。
+
+v4.5 歌曲支持最多 3000 字符提示词和 5000 字符歌词，纯音乐支持最多 3000 字符提示词。参考音频创作仍使用 v3.5，提示词/歌词上限分别为 1000/3000 字符。
+
+平台已下线歌曲扩写/续写；旧 `extend` 命令只返回下线提示，不上传文件或提交任务。已有任务可继续用 `status` 查询。以上按 2026-10-16 的[歌曲接口](https://platform.yinchaoyongxian.com/docs/api-reference/song/song-generate-post)、[纯音乐接口](https://platform.yinchaoyongxian.com/docs/api-reference/song/song-instrumental-post)和[更新日志](https://platform.yinchaoyongxian.com/docs/quickstart/changelog)更新。
 
 ## 配置 API Key
 
@@ -111,7 +114,7 @@ chmod 600 "${DSH_HOME:-$HOME/.dsh}/.credentials.yaml"
 
 密钥由 Harness 读取并仅传给音潮子进程，修改后会在下一次操作时生效。
 
-使用本地参考音频或续写音频时，文件会上传至音潮开放平台用于本次创作。请只使用你有权使用的音频，并参阅[隐私政策](https://platform.yinchaoyongxian.com/privacy.html)与[服务条款](https://platform.yinchaoyongxian.com/terms.html)。
+使用本地参考音频时，文件会上传至音潮开放平台用于本次创作。请只使用你有权使用的音频，并参阅[隐私政策](https://platform.yinchaoyongxian.com/privacy.html)与[服务条款](https://platform.yinchaoyongxian.com/terms.html)。
 
 ## 使用示例
 
@@ -129,10 +132,6 @@ chmod 600 "${DSH_HOME:-$HOME/.dsh}/.credentials.yaml"
 
 ```text
 参考 /path/to/reference.mp3 的律动和氛围创作一首新歌，但不要复刻旋律。
-```
-
-```text
-把 /path/to/song.mp3 从 60 秒开始继续扩写，接下来唱这段歌词：……
 ```
 
 ## 本地开发

@@ -136,7 +136,6 @@ def validate(
         "纯音乐",
         "歌词谱曲",
         "参考音频",
-        "歌曲续写",
         "AI music generation",
         "instrumental",
         "lyrics-to-song",

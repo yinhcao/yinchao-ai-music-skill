@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""调用音潮开放平台生成歌词、歌曲或纯音乐，也可仿写、扩写歌曲。"""
+"""调用音潮开放平台生成歌词、歌曲或纯音乐，也可参考音频创作。"""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ CHANNEL = "github"
 CHANNEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFAULT_BASE_URL = "https://open.yinchaoyongxian.com"
 DEFAULT_LYRIC_SONG_PROMPT = "根据提供的歌词创作并演唱一首完整歌曲，不改写歌词"
+EXTENSION_UNAVAILABLE = "音潮开放平台已下线歌曲扩写/续写能力，无法提交新任务；已有任务可用 status 查询"
 TERMINAL_STATUSES = {"done", "fail", "cancelled"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_CREDENTIAL_FILE_BYTES = 1024 * 1024
@@ -264,10 +265,10 @@ def _validate_prompt(prompt: str, *, max_length: int) -> str:
     return prompt
 
 
-def _validate_lyric(lyric: str) -> str:
+def _validate_lyric(lyric: str, *, max_length: int = 3000) -> str:
     lyric = lyric.strip()
-    if len(lyric) > 3000:
-        raise ValueError("歌词不能超过 3000 个字符")
+    if len(lyric) > max_length:
+        raise ValueError(f"歌词不能超过 {max_length} 个字符")
     return lyric
 
 
@@ -292,6 +293,8 @@ def upload_audio_file(
     base_url: str = DEFAULT_BASE_URL,
     progress: bool = True,
 ) -> str:
+    if upload_type != "reference":
+        raise ValueError("仅支持参考音频上传；歌曲扩写能力已下线")
     path = Path(file_path).expanduser()
     if not path.is_file():
         raise ValueError(f"找不到音频文件：{path}")
@@ -306,9 +309,6 @@ def upload_audio_file(
         raise ValueError(f"无法读取音频文件信息：{exc}") from None
     if file_size > MAX_UPLOAD_BYTES:
         raise ValueError("音频文件大小不能超过 10MB")
-    if upload_type not in {"reference", "extend"}:
-        raise ValueError("无效的音频上传类型")
-
     boundary = f"----YinchaoSkill{uuid4().hex}"
     filename = f"audio{suffix}"
     try:
@@ -433,19 +433,19 @@ def submit_song(
     base_url: str = DEFAULT_BASE_URL,
 ) -> dict[str, Any]:
     _validate_count(count)
-    lyric = _validate_lyric(lyric)
+    lyric = _validate_lyric(lyric, max_length=5000)
     prompt = prompt.strip()
     if not prompt and not lyric:
         raise ValueError("生成歌曲时提示词和歌词不能同时为空")
     if not prompt:
         prompt = DEFAULT_LYRIC_SONG_PROMPT
-    prompt = _validate_prompt(prompt, max_length=1000)
+    prompt = _validate_prompt(prompt, max_length=3000)
     return _request_json(
         "POST",
         "/api/v1/song/generate",
         api_key,
         payload={
-            "model": "v4.0",
+            "model": "v4.5",
             "task_type": "normal",
             "prompt": prompt,
             "lyric": lyric,
@@ -469,8 +469,8 @@ def submit_instrumental(
         "/api/v1/song/instrumental",
         api_key,
         payload={
-            "model": "v4.0",
-            "prompt": _validate_prompt(prompt, max_length=1000),
+            "model": "v4.5",
+            "prompt": _validate_prompt(prompt, max_length=3000),
             "n": count,
         },
         base_url=base_url,
@@ -491,8 +491,6 @@ def submit_reference(
     _validate_count(count)
     lyric = _validate_lyric(lyric)
     prompt = prompt.strip()
-    if not prompt and not lyric:
-        raise ValueError("仿写时提示词和歌词不能同时为空")
     if prompt:
         prompt = _validate_prompt(prompt, max_length=1000)
     if similarity not in {0.2, 0.8, 1.3, 1.5}:
@@ -524,27 +522,8 @@ def submit_extend(
     count: int = 2,
     base_url: str = DEFAULT_BASE_URL,
 ) -> dict[str, Any]:
-    _validate_count(count)
-    lyric = _validate_lyric(lyric)
-    if extend_at is not None and extend_at < 0:
-        raise ValueError("扩写时间点不能为负数")
-    payload: dict[str, Any] = {
-        "model": "v3.5",
-        "origin_audio": origin_audio,
-        "n": count,
-    }
-    if lyric:
-        payload["lyric"] = lyric
-    if extend_at is not None:
-        payload["extend_at"] = extend_at
-    return _request_json(
-        "POST",
-        "/api/v1/song/extend",
-        api_key,
-        payload=payload,
-        base_url=base_url,
-        timeout=60,
-    )
+    """保留旧调用入口，明确拒绝已下线的操作，不发送请求。"""
+    raise ValueError(EXTENSION_UNAVAILABLE)
 
 
 def query_task(
@@ -967,7 +946,7 @@ def _validate_wait_options(args: argparse.Namespace) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="通过音潮开放平台生成歌曲、纯音乐或歌词，也可仿写、扩写歌曲"
+        description="通过音潮开放平台生成歌曲、纯音乐或歌词，也可参考音频创作"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -980,12 +959,12 @@ def _build_parser() -> argparse.ArgumentParser:
     song.add_argument(
         "--prompt",
         default="",
-        help="可选的歌曲主题、风格、情绪等描述",
+        help="可选的歌曲主题、风格、情绪等描述，最大 3000 字符",
     )
     song.add_argument(
         "--lyric",
         default="",
-        help="可选的自定义歌词，最大 3000 字符",
+        help="可选的自定义歌词，最大 5000 字符",
     )
     song.add_argument(
         "--n", type=int, choices=(1, 2), default=2, help="生成数量，默认 2"
@@ -1000,7 +979,7 @@ def _build_parser() -> argparse.ArgumentParser:
     instrumental.add_argument(
         "--prompt",
         required=True,
-        help="纯音乐的风格、情绪、主题或使用场景，最大 1000 字符",
+        help="纯音乐的风格、情绪、主题或使用场景，最大 3000 字符",
     )
     instrumental.add_argument(
         "--n", type=int, choices=(1, 2), default=2, help="生成数量，默认 2"
@@ -1042,9 +1021,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     extend = subparsers.add_parser(
         "extend",
-        help="从已有音频结尾或指定时间点继续扩写并等待结果",
+        help="已下线；仅保留旧命令的错误提示，不上传或提交任务",
     )
-    _add_audio_source_options(extend)
+    # 兼容旧参数，仅用于返回下线提示；不再要求音频输入。
+    extend.add_argument("--audio-file")
+    extend.add_argument("--audio-url")
+    extend.add_argument("--audio-id")
     extend.add_argument(
         "--lyric",
         default="",
@@ -1075,6 +1057,9 @@ def _build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = _build_parser()
     args = parser.parse_args()
+    if args.command == "extend":
+        _print_cli_error(args, EXTENSION_UNAVAILABLE)
+        return 1
     try:
         api_key = _resolve_api_key(env_file=args.env_file)
     except ValueError as exc:
@@ -1096,7 +1081,7 @@ def main() -> int:
                 api_key,
                 base_url=DEFAULT_BASE_URL,
             )
-        elif args.command in {"song", "instrumental", "reference", "extend"}:
+        elif args.command in {"song", "instrumental", "reference"}:
             if args.command == "song":
                 submitted = submit_song(
                     args.prompt,
@@ -1124,27 +1109,16 @@ def main() -> int:
                     base_url=DEFAULT_BASE_URL,
                     progress=not args.quiet,
                 )
-                if args.command == "reference":
-                    submitted = submit_reference(
-                        audio_source,
-                        api_key,
-                        prompt=args.prompt,
-                        lyric=args.lyric,
-                        similarity=args.similarity,
-                        count=args.n,
-                        base_url=DEFAULT_BASE_URL,
-                    )
-                    progress_label = "歌曲仿写中"
-                else:
-                    submitted = submit_extend(
-                        audio_source,
-                        api_key,
-                        lyric=args.lyric,
-                        extend_at=args.extend_at,
-                        count=args.n,
-                        base_url=DEFAULT_BASE_URL,
-                    )
-                    progress_label = "歌曲扩写中"
+                submitted = submit_reference(
+                    audio_source,
+                    api_key,
+                    prompt=args.prompt,
+                    lyric=args.lyric,
+                    similarity=args.similarity,
+                    count=args.n,
+                    base_url=DEFAULT_BASE_URL,
+                )
+                progress_label = "歌曲仿写中"
             if args.no_wait:
                 result = dict(submitted)
                 result["submitted_only"] = True

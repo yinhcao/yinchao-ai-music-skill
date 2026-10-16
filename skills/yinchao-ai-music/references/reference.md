@@ -1,5 +1,7 @@
 # 参考音频创作
 
+参数依据：[歌曲接口](https://platform.yinchaoyongxian.com/docs/api-reference/song/song-generate-post)与[仿写指南](https://platform.yinchaoyongxian.com/docs/guides/reference-generate)（2026-10-16 核对）。
+
 接受一种参考来源：
 
 - 本地 MP3/WAV 文件：`--audio-file`，最大 10MB。文件会上传至音潮开放平台用于本次创作，执行前应按主说明告知用户。
@@ -15,4 +17,4 @@ python3 scripts/yinchao_music.py reference \
   --similarity 0.8
 ```
 
-默认参考强度为 `0.8`。希望弱化参考时用 `0.2`，希望加强时用 `1.3`；只有用户明确要求尽量接近且不涉及不当复刻时才用 `1.5`。可用 `--lyric` 传入最多 3000 字符的自定义歌词。用户明确只要一首时添加 `--n 1`。
+参考创作仍使用 v3.5，提示词最多 1000 个字符，歌词最多 3000 个字符；提示词和歌词均可省略，不适用 v4.5 的上限。默认参考强度为 `0.8`。希望弱化参考时用 `0.2`，希望加强时用 `1.3`；只有用户明确要求尽量接近且不涉及不当复刻时才用 `1.5`。可用 `--lyric` 传入自定义歌词。用户明确只要一首时添加 `--n 1`。

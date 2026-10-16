@@ -180,7 +180,7 @@ class SubmitSongTests(unittest.TestCase):
 
         self.assertEqual({"id": "task-1"}, result)
         payload = request_json.call_args.kwargs["payload"]
-        self.assertEqual("v4.0", payload["model"])
+        self.assertEqual("v4.5", payload["model"])
         self.assertEqual("normal", payload["task_type"])
         self.assertEqual(yinchao_music.DEFAULT_LYRIC_SONG_PROMPT, payload["prompt"])
         self.assertEqual("自定义歌词", payload["lyric"])
@@ -194,7 +194,7 @@ class SubmitSongTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "只能是 1 或 2"):
             yinchao_music.submit_song("测试", "secret", count=3)
 
-    def test_instrumental_uses_dedicated_v4_endpoint(self) -> None:
+    def test_instrumental_uses_v45_and_dedicated_endpoint(self) -> None:
         with patch.object(
             yinchao_music, "_request_json", return_value={"id": "task-instrumental"}
         ) as request_json:
@@ -210,7 +210,7 @@ class SubmitSongTests(unittest.TestCase):
             "/api/v1/song/instrumental",
             "secret",
             payload={
-                "model": "v4.0",
+                "model": "v4.5",
                 "prompt": "轻快的原声吉他 BGM，适合咖啡馆氛围",
                 "n": 1,
             },
@@ -303,27 +303,98 @@ class SubmitSongTests(unittest.TestCase):
             )
 
         payload = request_json.call_args.kwargs["payload"]
+        self.assertEqual("v3.5", payload["model"])
         self.assertEqual("reference", payload["task_type"])
         self.assertEqual(source, payload["reference_audio"])
         self.assertEqual(1.3, payload["similarity"])
         self.assertEqual(1, payload["n"])
 
-    def test_extend_payload_preserves_origin_and_position(self) -> None:
+    def test_model_specific_limits_accept_boundary_and_reject_overflow(self) -> None:
         source = {"audio_type": "audio_id", "audio_content": "song-1"}
-        with patch.object(
-            yinchao_music, "_request_json", return_value={"id": "task-ext"}
-        ) as request_json:
-            yinchao_music.submit_extend(
-                source,
-                "secret",
-                lyric="继续唱下去",
-                extend_at=60,
-            )
+        cases = (
+            (yinchao_music.submit_song, {}, 3000, 5000),
+            (yinchao_music.submit_instrumental, {}, 3000, None),
+            (yinchao_music.submit_reference, {"reference_audio": source}, 1000, 3000),
+            (yinchao_music.generate_lyrics, {}, 2000, None),
+        )
+        for submit, extra, prompt_limit, lyric_limit in cases:
+            payload_args = {**extra, "prompt": "曲" * prompt_limit}
+            if lyric_limit:
+                payload_args["lyric"] = "歌" * lyric_limit
+            with self.subTest(operation=submit.__name__), patch.object(
+                yinchao_music, "_request_json", return_value={"id": "task-1"}
+            ) as request_json:
+                submit(api_key="secret", **payload_args)
+                request_json.assert_called_once()
+                payload = request_json.call_args.kwargs["payload"]
+                self.assertEqual(payload_args["prompt"], payload["prompt"])
+                if lyric_limit:
+                    self.assertEqual(payload_args["lyric"], payload["lyric"])
+                request_json.reset_mock()
+                with self.assertRaisesRegex(ValueError, str(prompt_limit)):
+                    submit(
+                        api_key="secret",
+                        **{**payload_args, "prompt": "曲" * (prompt_limit + 1)},
+                    )
+                if lyric_limit:
+                    with self.assertRaisesRegex(ValueError, str(lyric_limit)):
+                        submit(
+                            api_key="secret",
+                            **{**payload_args, "lyric": "歌" * (lyric_limit + 1)},
+                        )
+                request_json.assert_not_called()
 
+    def test_reference_allows_audio_without_prompt_or_lyrics(self) -> None:
+        source = {"audio_type": "audio_id", "audio_content": "song-1"}
+        with patch.object(yinchao_music, "_request_json") as request_json:
+            yinchao_music.submit_reference(source, "secret", prompt="")
         payload = request_json.call_args.kwargs["payload"]
-        self.assertEqual(source, payload["origin_audio"])
-        self.assertEqual("继续唱下去", payload["lyric"])
-        self.assertEqual(60, payload["extend_at"])
+        self.assertEqual("v3.5", payload["model"])
+        self.assertEqual(source, payload["reference_audio"])
+        self.assertEqual("", payload["prompt"])
+        self.assertEqual("", payload["lyric"])
+
+    def test_extend_is_rejected_without_request(self) -> None:
+        source = {"audio_type": "audio_id", "audio_content": "song-1"}
+        with patch.object(yinchao_music, "_request_json") as request_json:
+            with self.assertRaisesRegex(ValueError, "已下线"):
+                yinchao_music.submit_extend(source, "secret", extend_at=60)
+        request_json.assert_not_called()
+
+    def test_extend_cli_stops_before_credentials_upload_or_network(self) -> None:
+        cases = (
+            ["extend"],
+            ["extend", "--audio-file", "/missing.mp3", "--extend-at", "60", "--no-wait"],
+        )
+        for argv in cases:
+            stdout = io.StringIO()
+            with (
+                self.subTest(argv=argv),
+                patch.object(yinchao_music.sys, "argv", ["yinchao_music.py", *argv]),
+                patch.object(yinchao_music, "_resolve_api_key") as credentials,
+                patch.object(yinchao_music, "prepare_audio_source") as prepare,
+                patch.object(yinchao_music, "urlopen") as network,
+                redirect_stdout(stdout),
+            ):
+                self.assertEqual(1, yinchao_music.main())
+                payload = json.loads(stdout.getvalue())
+                self.assertFalse(payload["ok"])
+                self.assertIn("已下线", stdout.getvalue())
+                credentials.assert_not_called()
+                prepare.assert_not_called()
+                network.assert_not_called()
+
+    def test_extend_upload_type_is_rejected_without_reading_file(self) -> None:
+        with (
+            patch.object(yinchao_music.Path, "read_bytes") as read,
+            patch.object(yinchao_music, "urlopen") as network,
+        ):
+            with self.assertRaisesRegex(ValueError, "已下线"):
+                yinchao_music.upload_audio_file(
+                    "/missing.mp3", "secret", upload_type="extend"
+                )
+            read.assert_not_called()
+            network.assert_not_called()
 
 
 class RecoveryTests(unittest.TestCase):
