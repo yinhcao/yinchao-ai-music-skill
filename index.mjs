@@ -45,14 +45,14 @@ function registerMusicTool(ctx) {
   ctx.tools.register(defineTool({
     name: 'yinchao_music',
     description:
-      '通过音潮开放平台生成歌曲、纯音乐、歌词或参考音频作品。'
+      '通过音潮开放平台创作歌曲、纯音乐或歌词，支持图片、风格标签与参考音频。'
       + 'API Key 由 DeepSeek Harness 凭据系统提供，绝不能放入工具参数。',
     parameters: {
       action: {
         type: 'string',
         required: true,
-        enum: ['song', 'instrumental', 'lyrics', 'reference', 'status'],
-        description: '要执行的音潮操作。',
+        enum: ['create', 'song', 'instrumental', 'lyrics', 'reference', 'status'],
+        description: '要执行的音潮操作；创作歌曲、纯音乐、图片或参考音频作品优先使用 create。',
       },
       argv: {
         type: 'array',

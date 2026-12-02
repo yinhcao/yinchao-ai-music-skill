@@ -397,6 +397,230 @@ class SubmitSongTests(unittest.TestCase):
             network.assert_not_called()
 
 
+class SubmitCreateTests(unittest.TestCase):
+    def test_create_submits_full_v45_payload_without_clap(self) -> None:
+        ref = {"audio_type": "upload_id", "audio_content": "ref-file-1"}
+        with patch.object(
+            yinchao_music, "_request_json", return_value={"id": "task-create"}
+        ) as request_json:
+            result = yinchao_music.submit_create(
+                "secret",
+                prompt=" 海边民谣 ",
+                lyric="[verse]\n风吹过",
+                title=" 晚风 ",
+                image_id=" img-1 ",
+                lyrics_mode="snippet",
+                language=" mandarin ",
+                genre=[" pop , folk ", ""],
+                mood=["warm", "healing"],
+                instruments=["piano, acoustic guitar"],
+                gender=" Female ",
+                reference_audio=ref,
+                count=1,
+            )
+
+        self.assertEqual({"id": "task-create"}, result)
+        request_json.assert_called_once_with(
+            "POST",
+            "/api/v1/song/create",
+            "secret",
+            payload={
+                "model": "v4.5",
+                "instrumental": False,
+                "n": 1,
+                "prompt": "海边民谣",
+                "lyric": "[verse]\n风吹过",
+                "title": "晚风",
+                "image_id": "img-1",
+                "lyrics_mode": "snippet",
+                "language": "mandarin",
+                "genre": ["pop", "folk"],
+                "mood": ["warm", "healing"],
+                "instruments": ["piano", "acoustic guitar"],
+                "gender": "Female",
+                "reference_audio": ref,
+            },
+            base_url=yinchao_music.DEFAULT_BASE_URL,
+            timeout=60,
+        )
+
+    def test_create_supports_image_only_vocal_and_label_only_instrumental(self) -> None:
+        with patch.object(
+            yinchao_music, "_request_json", return_value={"id": "task-1"}
+        ) as request_json:
+            yinchao_music.submit_create("secret", image_id="img-1")
+            self.assertEqual(
+                {
+                    "model": "v4.5",
+                    "instrumental": False,
+                    "n": 2,
+                    "image_id": "img-1",
+                },
+                request_json.call_args.kwargs["payload"],
+            )
+            yinchao_music.submit_create(
+                "secret",
+                instrumental=True,
+                instruments=["piano"],
+            )
+            self.assertEqual(
+                {
+                    "model": "v4.5",
+                    "instrumental": True,
+                    "n": 2,
+                    "instruments": ["piano"],
+                },
+                request_json.call_args.kwargs["payload"],
+            )
+
+    def test_create_validation_rejects_invalid_combinations_and_limits(self) -> None:
+        cases = (
+            ({}, "提示词、歌词或图片"),
+            ({"genre": ["pop"]}, "提示词、歌词或图片"),
+            ({"instrumental": True}, "提示词、图片、曲风、乐器或情绪"),
+            ({"instrumental": True, "prompt": "钢琴", "lyric": "唱词"}, "不能传歌词"),
+            ({"prompt": "曲" * 3001}, "3000"),
+            ({"lyric": "歌" * 5001}, "5000"),
+            ({"prompt": "民谣", "title": "名" * 101}, "100"),
+            ({"prompt": "民谣", "language": "a" * 33}, "32"),
+            ({"prompt": "民谣", "gender": "a" * 33}, "32"),
+            ({"prompt": "民谣", "lyrics_mode": "short"}, "full 或 snippet"),
+            ({"prompt": "民谣", "genre": ["pop"] * 11}, "最多 10 项"),
+            ({"prompt": "民谣", "mood": ["a" * 51]}, "50 个字符"),
+        )
+        for kwargs, pattern in cases:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    yinchao_music.submit_create("secret", **kwargs)
+
+    def test_upload_media_url_and_prepare_sources(self) -> None:
+        with patch.object(
+            yinchao_music, "_request_json", return_value={"id": "file-123"}
+        ) as request_json:
+            image_id = yinchao_music.prepare_image_source(
+                image_file=None,
+                image_url="https://files.example.com/cover.png",
+                image_id=None,
+                api_key="secret",
+                progress=False,
+            )
+            ref = yinchao_music.prepare_create_reference(
+                audio_file=None,
+                audio_url="https://files.example.com/ref.mp3",
+                audio_id=None,
+                api_key="secret",
+                progress=False,
+            )
+        self.assertEqual("file-123", image_id)
+        self.assertEqual({"audio_type": "upload_id", "audio_content": "file-123"}, ref)
+        self.assertEqual(2, request_json.call_count)
+        self.assertEqual("/api/v1/file/upload-url", request_json.call_args_list[0].args[1])
+        self.assertEqual(
+            {"upload_type": "image", "url": "https://files.example.com/cover.png"},
+            request_json.call_args_list[0].kwargs["payload"],
+        )
+        self.assertEqual(
+            {"upload_type": "reference", "url": "https://files.example.com/ref.mp3"},
+            request_json.call_args_list[1].kwargs["payload"],
+        )
+
+    def test_main_create_validates_before_uploading_files(self) -> None:
+        stdout = io.StringIO()
+        with (
+            patch.object(yinchao_music, "_resolve_api_key", return_value="secret"),
+            patch.object(
+                yinchao_music.sys,
+                "argv",
+                [
+                    "yinchao_music.py",
+                    "create",
+                    "--instrumental",
+                    "--lyric",
+                    "不能传歌词",
+                    "--image-file",
+                    "/tmp/does-not-matter.png",
+                ],
+            ),
+            patch.object(yinchao_music, "prepare_image_source") as prepare_img,
+            patch.object(yinchao_music, "prepare_create_reference") as prepare_ref,
+            redirect_stdout(stdout),
+        ):
+            exit_code = yinchao_music.main()
+
+        self.assertEqual(1, exit_code)
+        self.assertIn("纯音乐不能传歌词", stdout.getvalue())
+        prepare_img.assert_not_called()
+        prepare_ref.assert_not_called()
+
+    def test_main_create_submits_and_waits(self) -> None:
+        submitted = {"id": "task-create", "choices": []}
+        completed = {
+            "id": "task-create",
+            "choices": [
+                {
+                    "status": "done",
+                    "title": "晚风",
+                    "audio_url": "https://example.com/create.mp3",
+                    "lyric": "[verse]\n风吹过",
+                }
+            ],
+        }
+        stdout = io.StringIO()
+        with (
+            patch.object(yinchao_music, "_resolve_api_key", return_value="secret"),
+            patch.object(
+                yinchao_music.sys,
+                "argv",
+                [
+                    "yinchao_music.py",
+                    "create",
+                    "--prompt",
+                    "海边民谣",
+                    "--genre",
+                    "folk",
+                    "--image-id",
+                    "img-1",
+                    "--audio-id",
+                    "song-9",
+                    "--n",
+                    "1",
+                    "--quiet",
+                ],
+            ),
+            patch.object(
+                yinchao_music, "submit_create", return_value=submitted
+            ) as submit_create,
+            patch.object(
+                yinchao_music, "wait_for_task", return_value=completed
+            ) as wait_for_task,
+            redirect_stdout(stdout),
+        ):
+            exit_code = yinchao_music.main()
+
+        self.assertEqual(0, exit_code)
+        submit_create.assert_called_once_with(
+            "secret",
+            prompt="海边民谣",
+            lyric="",
+            instrumental=False,
+            title="",
+            image_id="img-1",
+            lyrics_mode="full",
+            language="",
+            genre=["folk"],
+            mood=[],
+            instruments=[],
+            gender="",
+            reference_audio={"audio_type": "audio_id", "audio_content": "song-9"},
+            count=1,
+            base_url=yinchao_music.DEFAULT_BASE_URL,
+        )
+        self.assertEqual(1, wait_for_task.call_args.kwargs["expected_count"])
+        payload = json.loads(stdout.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual("https://example.com/create.mp3", payload["songs"][0]["audio_url"])
+
+
 class RecoveryTests(unittest.TestCase):
     def test_polling_error_preserves_task_id_for_resume(self) -> None:
         pending = {"id": "task-resume", "choices": [{"status": "running"}]}

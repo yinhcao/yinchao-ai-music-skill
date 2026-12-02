@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""调用音潮开放平台生成歌词、歌曲或纯音乐，也可参考音频创作。"""
+"""调用音潮开放平台创作歌曲、纯音乐或歌词，支持图片、风格标签与参考音频。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,7 +25,10 @@ DEFAULT_BASE_URL = "https://open.yinchaoyongxian.com"
 DEFAULT_LYRIC_SONG_PROMPT = "根据提供的歌词创作并演唱一首完整歌曲，不改写歌词"
 EXTENSION_UNAVAILABLE = "音潮开放平台已下线歌曲扩写/续写能力，无法提交新任务；已有任务可用 status 查询"
 TERMINAL_STATUSES = {"done", "fail", "cancelled"}
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_LABELS = 10
+MAX_LABEL_LENGTH = 50
 MAX_CREDENTIAL_FILE_BYTES = 1024 * 1024
 API_KEY_ENV = "YINCHAO_API_KEY"
 API_KEY_FILE_ENV = "YINCHAO_API_KEY_FILE"
@@ -33,6 +36,81 @@ ALLOWED_AUDIO_TYPES = {
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
 }
+ALLOWED_IMAGE_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+V45_GENRES = (
+    "pop",
+    "rock",
+    "electronic",
+    "hiphop",
+    "rnb",
+    "soul",
+    "jazz",
+    "blues",
+    "country",
+    "folk",
+    "classical",
+    "opera",
+    "orchestral",
+    "soundtrack",
+    "ambient",
+    "experimental",
+    "alternative",
+    "indie",
+    "metal",
+    "punk",
+    "reggae",
+    "latin",
+    "world",
+    "dance",
+    "disco",
+    "funk",
+    "newage",
+    "techno",
+    "house",
+    "trance",
+    "dubstep",
+    "drumandbass",
+    "triphop",
+    "electropop",
+    "8bit",
+    "lofi",
+    "chiptune",
+    "postrock",
+    "choir",
+)
+V45_INSTRUMENTS = (
+    "lead vocal",
+    "backing vocal",
+    "acoustic guitar",
+    "electric guitar",
+    "ukulele",
+    "mandolin",
+    "bass",
+    "synth bass",
+    "piano",
+    "electric piano",
+    "organ",
+    "accordion",
+    "harp",
+    "violin",
+    "cello",
+    "strings section",
+    "flute",
+    "saxophone",
+    "harmonica",
+    "brass section",
+    "orchestra",
+    "drum kit",
+    "percussion",
+    "mallet percussion",
+    "synthesizer",
+    "sound fx",
+)
 
 
 @dataclass
@@ -277,44 +355,68 @@ def _validate_count(count: int) -> None:
         raise ValueError("歌曲数量只能是 1 或 2")
 
 
-def _validate_audio_url(audio_url: str) -> str:
-    audio_url = audio_url.strip()
-    parsed = urlparse(audio_url)
+def _validate_public_url(raw_url: str, *, label: str = "文件") -> str:
+    raw_url = raw_url.strip()
+    parsed = urlparse(raw_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("音频 URL 必须是可公开访问的 HTTP 或 HTTPS 地址")
-    return audio_url
+        raise ValueError(f"{label} URL 必须是可公开访问的 HTTP 或 HTTPS 地址")
+    if len(raw_url) > 2048:
+        raise ValueError(f"{label} URL 不能超过 2048 个字符")
+    return raw_url
 
 
-def upload_audio_file(
+def _validate_audio_url(audio_url: str) -> str:
+    return _validate_public_url(audio_url, label="音频")
+
+
+def _parse_labels(values: Sequence[str] | None, *, label: str) -> list[str]:
+    items: list[str] = []
+    for raw in values or ():
+        for part in re.split(r"[,，]", raw):
+            cleaned = part.strip()
+            if cleaned:
+                items.append(cleaned)
+    if len(items) > MAX_LABELS:
+        raise ValueError(f"{label}最多 {MAX_LABELS} 项")
+    if any(len(item) > MAX_LABEL_LENGTH for item in items):
+        raise ValueError(f"{label}每项不能超过 {MAX_LABEL_LENGTH} 个字符")
+    return items
+
+
+def _upload_local_file(
     file_path: str,
     api_key: str,
     *,
     upload_type: str,
+    allowed_types: Mapping[str, str],
+    max_bytes: int,
+    label: str,
+    formats_label: str,
+    filename_stem: str,
     base_url: str = DEFAULT_BASE_URL,
     progress: bool = True,
 ) -> str:
-    if upload_type != "reference":
-        raise ValueError("仅支持参考音频上传；歌曲扩写能力已下线")
     path = Path(file_path).expanduser()
     if not path.is_file():
-        raise ValueError(f"找不到音频文件：{path}")
+        raise ValueError(f"找不到{label}文件：{path}")
 
     suffix = path.suffix.lower()
-    content_type = ALLOWED_AUDIO_TYPES.get(suffix)
+    content_type = allowed_types.get(suffix)
     if not content_type:
-        raise ValueError("本地音频仅支持 MP3 或 WAV 格式")
+        raise ValueError(f"本地{label}仅支持 {formats_label} 格式")
     try:
         file_size = path.stat().st_size
     except OSError as exc:
-        raise ValueError(f"无法读取音频文件信息：{exc}") from None
-    if file_size > MAX_UPLOAD_BYTES:
-        raise ValueError("音频文件大小不能超过 10MB")
+        raise ValueError(f"无法读取{label}文件信息：{exc}") from None
+    max_mb = max_bytes // (1024 * 1024)
+    if file_size > max_bytes:
+        raise ValueError(f"{label}文件大小不能超过 {max_mb}MB")
     boundary = f"----YinchaoSkill{uuid4().hex}"
-    filename = f"audio{suffix}"
+    filename = f"{filename_stem}{suffix}"
     try:
-        audio_data = path.read_bytes()
+        file_data = path.read_bytes()
     except OSError as exc:
-        raise ValueError(f"无法读取音频文件：{exc}") from None
+        raise ValueError(f"无法读取{label}文件：{exc}") from None
     body = b"".join(
         [
             f"--{boundary}\r\n".encode(),
@@ -323,7 +425,7 @@ def upload_audio_file(
                 f'filename="{filename}"\r\n'
             ).encode(),
             f"Content-Type: {content_type}\r\n\r\n".encode(),
-            audio_data,
+            file_data,
             b"\r\n",
             f"--{boundary}\r\n".encode(),
             b'Content-Disposition: form-data; name="upload_type"\r\n\r\n',
@@ -346,7 +448,7 @@ def upload_audio_file(
     )
 
     if progress:
-        print("[音潮] 正在上传音频", end="", file=sys.stderr, flush=True)
+        print(f"[音潮] 正在上传{label}", end="", file=sys.stderr, flush=True)
     try:
         with urlopen(request, timeout=120) as response:
             raw = response.read()
@@ -358,22 +460,177 @@ def upload_audio_file(
         if progress:
             print(" 失败", file=sys.stderr, flush=True)
         detail = exc.reason if isinstance(exc, URLError) else exc
-        raise YinchaoAPIError(None, f"音频上传失败: {detail}") from None
+        raise YinchaoAPIError(None, f"{label}上传失败: {detail}") from None
 
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         if progress:
             print(" 失败", file=sys.stderr, flush=True)
-        raise YinchaoAPIError(None, "音频上传接口返回了无法解析的响应") from None
+        raise YinchaoAPIError(None, f"{label}上传接口返回了无法解析的响应") from None
     upload_id = str(data.get("id") or "") if isinstance(data, dict) else ""
     if not upload_id:
         if progress:
             print(" 失败", file=sys.stderr, flush=True)
-        raise YinchaoAPIError(None, "音频上传响应中缺少文件 ID")
+        raise YinchaoAPIError(None, f"{label}上传响应中缺少文件 ID")
     if progress:
         print(" 完成", file=sys.stderr, flush=True)
     return upload_id
+
+
+def upload_audio_file(
+    file_path: str,
+    api_key: str,
+    *,
+    upload_type: str,
+    base_url: str = DEFAULT_BASE_URL,
+    progress: bool = True,
+) -> str:
+    if upload_type != "reference":
+        raise ValueError("仅支持参考音频上传；歌曲扩写能力已下线")
+    return _upload_local_file(
+        file_path,
+        api_key,
+        upload_type="reference",
+        allowed_types=ALLOWED_AUDIO_TYPES,
+        max_bytes=MAX_UPLOAD_BYTES,
+        label="音频",
+        formats_label="MP3 或 WAV",
+        filename_stem="audio",
+        base_url=base_url,
+        progress=progress,
+    )
+
+
+def upload_image_file(
+    file_path: str,
+    api_key: str,
+    *,
+    base_url: str = DEFAULT_BASE_URL,
+    progress: bool = True,
+) -> str:
+    return _upload_local_file(
+        file_path,
+        api_key,
+        upload_type="image",
+        allowed_types=ALLOWED_IMAGE_TYPES,
+        max_bytes=MAX_IMAGE_UPLOAD_BYTES,
+        label="图片",
+        formats_label="JPG、PNG 或 WebP",
+        filename_stem="image",
+        base_url=base_url,
+        progress=progress,
+    )
+
+
+def upload_media_url(
+    url: str,
+    api_key: str,
+    *,
+    upload_type: str,
+    base_url: str = DEFAULT_BASE_URL,
+    progress: bool = True,
+) -> str:
+    if upload_type not in {"reference", "image"}:
+        raise ValueError("URL 上传仅支持 reference 或 image 类型")
+    label = "图片" if upload_type == "image" else "音频"
+    validated = _validate_public_url(url, label=label)
+    if progress:
+        print(f"[音潮] 正在转存{label}链接", end="", file=sys.stderr, flush=True)
+    try:
+        data = _request_json(
+            "POST",
+            "/api/v1/file/upload-url",
+            api_key,
+            payload={"upload_type": upload_type, "url": validated},
+            base_url=base_url,
+            timeout=120,
+        )
+    except YinchaoAPIError:
+        if progress:
+            print(" 失败", file=sys.stderr, flush=True)
+        raise
+    upload_id = str(data.get("id") or "")
+    if not upload_id:
+        if progress:
+            print(" 失败", file=sys.stderr, flush=True)
+        raise YinchaoAPIError(None, f"{label}转存响应中缺少文件 ID")
+    if progress:
+        print(" 完成", file=sys.stderr, flush=True)
+    return upload_id
+
+
+def prepare_image_source(
+    *,
+    image_file: str | None,
+    image_url: str | None,
+    image_id: str | None,
+    api_key: str,
+    base_url: str = DEFAULT_BASE_URL,
+    progress: bool = True,
+) -> str:
+    if image_file:
+        return upload_image_file(
+            image_file,
+            api_key,
+            base_url=base_url,
+            progress=progress,
+        )
+    if image_url:
+        return upload_media_url(
+            image_url,
+            api_key,
+            upload_type="image",
+            base_url=base_url,
+            progress=progress,
+        )
+    if image_id:
+        image_id = image_id.strip()
+        if not image_id:
+            raise ValueError("上传图片 ID 不能为空")
+        return image_id
+    return ""
+
+
+def prepare_create_reference(
+    *,
+    audio_file: str | None,
+    audio_url: str | None,
+    audio_id: str | None,
+    audio_upload_id: str | None = None,
+    api_key: str,
+    base_url: str = DEFAULT_BASE_URL,
+    progress: bool = True,
+) -> dict[str, str] | None:
+    if audio_file:
+        upload_id = upload_audio_file(
+            audio_file,
+            api_key,
+            upload_type="reference",
+            base_url=base_url,
+            progress=progress,
+        )
+        return {"audio_type": "upload_id", "audio_content": upload_id}
+    if audio_url:
+        upload_id = upload_media_url(
+            audio_url,
+            api_key,
+            upload_type="reference",
+            base_url=base_url,
+            progress=progress,
+        )
+        return {"audio_type": "upload_id", "audio_content": upload_id}
+    if audio_upload_id:
+        audio_upload_id = audio_upload_id.strip()
+        if not audio_upload_id:
+            raise ValueError("上传音频 ID 不能为空")
+        return {"audio_type": "upload_id", "audio_content": audio_upload_id}
+    if audio_id:
+        audio_id = audio_id.strip()
+        if not audio_id:
+            raise ValueError("平台歌曲 ID 不能为空")
+        return {"audio_type": "audio_id", "audio_content": audio_id}
+    return None
 
 
 def prepare_audio_source(
@@ -421,6 +678,133 @@ def generate_lyrics(
         payload={"prompt": _validate_prompt(prompt, max_length=2000)},
         base_url=base_url,
         timeout=120,
+    )
+
+
+def _validate_create_inputs(
+    *,
+    prompt: str = "",
+    lyric: str = "",
+    instrumental: bool = False,
+    title: str = "",
+    has_image: bool = False,
+    lyrics_mode: str = "full",
+    language: str = "",
+    genre: Sequence[str] | None = None,
+    mood: Sequence[str] | None = None,
+    instruments: Sequence[str] | None = None,
+    gender: str = "",
+    count: int = 2,
+) -> dict[str, Any]:
+    _validate_count(count)
+    prompt = prompt.strip()
+    if len(prompt) > 3000:
+        raise ValueError("提示词不能超过 3000 个字符")
+    lyric = _validate_lyric(lyric, max_length=5000)
+    title = title.strip()
+    if len(title) > 100:
+        raise ValueError("歌名不能超过 100 个字符")
+    if lyrics_mode not in {"full", "snippet"}:
+        raise ValueError("写词模式只能是 full 或 snippet")
+    language = language.strip()
+    if len(language) > 32:
+        raise ValueError("语言不能超过 32 个字符")
+    gender = gender.strip()
+    if len(gender) > 32:
+        raise ValueError("演唱声部不能超过 32 个字符")
+    clean_genre = _parse_labels(genre, label="曲风")
+    clean_mood = _parse_labels(mood, label="情绪")
+    clean_instruments = _parse_labels(instruments, label="乐器")
+
+    if instrumental:
+        if lyric:
+            raise ValueError("纯音乐不能传歌词")
+        if not any((prompt, has_image, clean_genre, clean_instruments, clean_mood)):
+            raise ValueError("纯音乐至少需要提示词、图片、曲风、乐器或情绪中的一项")
+    elif not any((prompt, lyric, has_image)):
+        raise ValueError("人声歌曲至少需要提示词、歌词或图片中的一项")
+
+    return {
+        "prompt": prompt,
+        "lyric": lyric,
+        "title": title,
+        "lyrics_mode": lyrics_mode,
+        "language": language,
+        "genre": clean_genre,
+        "mood": clean_mood,
+        "instruments": clean_instruments,
+        "gender": gender,
+    }
+
+
+def submit_create(
+    api_key: str,
+    *,
+    prompt: str = "",
+    lyric: str = "",
+    instrumental: bool = False,
+    title: str = "",
+    image_id: str = "",
+    lyrics_mode: str = "full",
+    language: str = "",
+    genre: Sequence[str] | None = None,
+    mood: Sequence[str] | None = None,
+    instruments: Sequence[str] | None = None,
+    gender: str = "",
+    reference_audio: dict[str, str] | None = None,
+    count: int = 2,
+    base_url: str = DEFAULT_BASE_URL,
+) -> dict[str, Any]:
+    image_id = image_id.strip()
+    cleaned = _validate_create_inputs(
+        prompt=prompt,
+        lyric=lyric,
+        instrumental=instrumental,
+        title=title,
+        has_image=bool(image_id),
+        lyrics_mode=lyrics_mode,
+        language=language,
+        genre=genre,
+        mood=mood,
+        instruments=instruments,
+        gender=gender,
+        count=count,
+    )
+
+    payload: dict[str, Any] = {
+        "model": "v4.5",
+        "instrumental": instrumental,
+        "n": count,
+    }
+    if cleaned["prompt"]:
+        payload["prompt"] = cleaned["prompt"]
+    if cleaned["lyric"]:
+        payload["lyric"] = cleaned["lyric"]
+    if cleaned["title"]:
+        payload["title"] = cleaned["title"]
+    if image_id:
+        payload["image_id"] = image_id
+    if cleaned["lyrics_mode"] != "full":
+        payload["lyrics_mode"] = cleaned["lyrics_mode"]
+    if cleaned["language"]:
+        payload["language"] = cleaned["language"]
+    if cleaned["genre"]:
+        payload["genre"] = cleaned["genre"]
+    if cleaned["mood"]:
+        payload["mood"] = cleaned["mood"]
+    if cleaned["instruments"]:
+        payload["instruments"] = cleaned["instruments"]
+    if cleaned["gender"]:
+        payload["gender"] = cleaned["gender"]
+    if reference_audio is not None:
+        payload["reference_audio"] = reference_audio
+    return _request_json(
+        "POST",
+        "/api/v1/song/create",
+        api_key,
+        payload=payload,
+        base_url=base_url,
+        timeout=60,
     )
 
 
@@ -881,11 +1265,13 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_audio_source_options(parser: argparse.ArgumentParser) -> None:
-    source = parser.add_mutually_exclusive_group(required=True)
+def _add_audio_source_options(
+    parser: argparse.ArgumentParser, *, required: bool = True
+) -> None:
+    source = parser.add_mutually_exclusive_group(required=required)
     source.add_argument(
         "--audio-file",
-        help="本地 MP3/WAV 文件路径，最大 10MB",
+        help="本地 MP3/WAV 文件路径，最大 100MB，时长 30 秒至 8 分钟",
     )
     source.add_argument(
         "--audio-url",
@@ -894,6 +1280,27 @@ def _add_audio_source_options(parser: argparse.ArgumentParser) -> None:
     source.add_argument(
         "--audio-id",
         help="音潮开放平台已经生成的歌曲 ID",
+    )
+    if not required:
+        source.add_argument(
+            "--audio-upload-id",
+            help="已通过文件上传接口上传的参考音频文件 ID",
+        )
+
+
+def _add_image_source_options(parser: argparse.ArgumentParser) -> None:
+    image = parser.add_mutually_exclusive_group(required=False)
+    image.add_argument(
+        "--image-file",
+        help="本地 JPG/PNG/WebP 静态图片路径，最大 10MB",
+    )
+    image.add_argument(
+        "--image-url",
+        help="可公开访问的 HTTP/HTTPS 图片地址",
+    )
+    image.add_argument(
+        "--image-id",
+        help="已通过文件上传接口（upload_type=image）上传的图片文件 ID",
     )
 
 
@@ -954,6 +1361,72 @@ def _build_parser() -> argparse.ArgumentParser:
     lyrics.add_argument("--prompt", required=True, help="歌曲主题、风格、情绪等描述")
     _add_credential_options(lyrics)
     _add_output_options(lyrics)
+
+    create = subparsers.add_parser(
+        "create",
+        help="统一创作入口（推荐，v4.5）：支持人声/纯音乐、歌词、图片、风格标签与参考音频",
+    )
+    create.add_argument(
+        "--prompt",
+        default="",
+        help="可选的创作提示词，最大 3000 字符",
+    )
+    create.add_argument(
+        "--lyric",
+        default="",
+        help="可选的自定义歌词，最大 5000 字符（纯音乐不能传）",
+    )
+    create.add_argument(
+        "--instrumental",
+        action="store_true",
+        help="是否生成无人声纯音乐或 BGM",
+    )
+    create.add_argument(
+        "--title",
+        default="",
+        help="可选歌名，最大 100 字符；不传时自动生成",
+    )
+    create.add_argument(
+        "--lyrics-mode",
+        choices=("full", "snippet"),
+        default="full",
+        help="自动写词模式：full 完整歌词（默认）或 snippet 副歌片段",
+    )
+    create.add_argument(
+        "--language",
+        default="",
+        help="自动写词语言，最大 32 字符，如 mandarin、english、cantonese、japanese",
+    )
+    create.add_argument(
+        "--genre",
+        action="append",
+        default=[],
+        help="曲风标签（可重复传或逗号分隔，最多 10 项），如 pop、rock、folk",
+    )
+    create.add_argument(
+        "--mood",
+        action="append",
+        default=[],
+        help="情绪标签（可重复传或逗号分隔，最多 10 项），如 warm、melancholic",
+    )
+    create.add_argument(
+        "--instruments",
+        action="append",
+        default=[],
+        help="乐器标签（可重复传或逗号分隔，最多 10 项），如 piano、acoustic guitar",
+    )
+    create.add_argument(
+        "--gender",
+        default="",
+        help="演唱声部，最大 32 字符，如 Female、Male；纯音乐不生效",
+    )
+    _add_image_source_options(create)
+    _add_audio_source_options(create, required=False)
+    create.add_argument(
+        "--n", type=int, choices=(1, 2), default=2, help="生成数量，默认 2"
+    )
+    _add_credential_options(create)
+    _add_wait_options(create, allow_no_wait=True)
 
     song = subparsers.add_parser("song", help="根据提示词或自定义歌词生成完整歌曲")
     song.add_argument(
@@ -1081,8 +1554,63 @@ def main() -> int:
                 api_key,
                 base_url=DEFAULT_BASE_URL,
             )
-        elif args.command in {"song", "instrumental", "reference"}:
-            if args.command == "song":
+        elif args.command in {"create", "song", "instrumental", "reference"}:
+            if args.command == "create":
+                _validate_create_inputs(
+                    prompt=args.prompt,
+                    lyric=args.lyric,
+                    instrumental=args.instrumental,
+                    title=args.title,
+                    has_image=bool(args.image_file or args.image_url or args.image_id),
+                    lyrics_mode=args.lyrics_mode,
+                    language=args.language,
+                    genre=args.genre,
+                    mood=args.mood,
+                    instruments=args.instruments,
+                    gender=args.gender,
+                    count=args.n,
+                )
+                image_id = prepare_image_source(
+                    image_file=args.image_file,
+                    image_url=args.image_url,
+                    image_id=args.image_id,
+                    api_key=api_key,
+                    base_url=DEFAULT_BASE_URL,
+                    progress=not args.quiet,
+                )
+                reference_audio = prepare_create_reference(
+                    audio_file=args.audio_file,
+                    audio_url=args.audio_url,
+                    audio_id=args.audio_id,
+                    audio_upload_id=args.audio_upload_id,
+                    api_key=api_key,
+                    base_url=DEFAULT_BASE_URL,
+                    progress=not args.quiet,
+                )
+                submitted = submit_create(
+                    api_key,
+                    prompt=args.prompt,
+                    lyric=args.lyric,
+                    instrumental=args.instrumental,
+                    title=args.title,
+                    image_id=image_id,
+                    lyrics_mode=args.lyrics_mode,
+                    language=args.language,
+                    genre=args.genre,
+                    mood=args.mood,
+                    instruments=args.instruments,
+                    gender=args.gender,
+                    reference_audio=reference_audio,
+                    count=args.n,
+                    base_url=DEFAULT_BASE_URL,
+                )
+                if args.instrumental:
+                    progress_label = "纯音乐生成中"
+                elif reference_audio:
+                    progress_label = "参考创作中"
+                else:
+                    progress_label = "歌曲生成中"
+            elif args.command == "song":
                 submitted = submit_song(
                     args.prompt,
                     api_key,

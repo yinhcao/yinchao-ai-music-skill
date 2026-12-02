@@ -59,18 +59,17 @@ dsh plugin --profile web remove yinchao-ai-music
 
 ## 能做什么
 
-- 根据主题、曲风、情绪、乐器和人声要求生成完整歌曲
-- 根据风格、情绪、主题或使用场景生成无人声的纯音乐或 BGM
+- 使用 YinChao v4.5 统一创作接口（`create`）生成完整歌曲与纯音乐 / BGM
+- 支持歌名、写词模式（完整 / 片段）、语言、演唱声部以及曲风、情绪、乐器标签控制
+- 支持看图写歌 / 看图配乐（本地 JPG/PNG/WebP ≤10MB 或公网图片链接）
 - 把已有歌词谱曲并演唱，默认保留原文
-- 参考 MP3、WAV、公开音频地址或音潮歌曲 ID 创作新歌
+- 支持 v4.5 参考音频创作（人声或纯音乐，支持本地 MP3/WAV ≤100MB、公网音频链接或音潮歌曲 ID）
 - 仅在用户明确要求时单独创作歌名和歌词
 - 在长任务中保留任务 ID，避免中断后重复提交
 
-普通歌曲和纯音乐使用 YinChao v4.5。用户只说“写歌”时，Skill 默认生成两个完整歌曲版本；要求“纯音乐”“BGM”“无人声”或“伴奏”时改用纯音乐生成；只有明确要求“只写歌词”时才不生成音频。
+统一创作接口使用 YinChao v4.5，支持最多 3000 字符提示词和 5000 字符歌词。用户只说“写歌”时，Skill 默认生成两个完整歌曲版本；要求“纯音乐”“BGM”“无人声”或“伴奏”时添加 `--instrumental`；只有明确要求“只写歌词”时才不生成音频。旧的 `song`、`instrumental` 和 v3.5 `reference` 子命令继续保留兼容。
 
-v4.5 歌曲支持最多 3000 字符提示词和 5000 字符歌词，纯音乐支持最多 3000 字符提示词。参考音频创作仍使用 v3.5，提示词/歌词上限分别为 1000/3000 字符。
-
-平台已下线歌曲扩写/续写；旧 `extend` 命令只返回下线提示，不上传文件或提交任务。已有任务可继续用 `status` 查询。以上按 2026-10-16 的[歌曲接口](https://platform.yinchaoyongxian.com/docs/api-reference/song/song-generate-post)、[纯音乐接口](https://platform.yinchaoyongxian.com/docs/api-reference/song/song-instrumental-post)和[更新日志](https://platform.yinchaoyongxian.com/docs/quickstart/changelog)更新。
+平台已下线歌曲扩写/续写；旧 `extend` 命令只返回下线提示，不上传文件或提交任务。已有任务可继续用 `status` 查询。
 
 ## 配置 API Key
 
@@ -157,18 +156,24 @@ dsh --profile web --dump-config
 dsh web
 ```
 
-本地调用：
+本地调用（统一创作接口）：
 
 ```bash
-python3 skills/yinchao-ai-music/scripts/yinchao_music.py song \
-  --prompt "温暖的中文民谣，木吉他，轻柔男声"
+python3 skills/yinchao-ai-music/scripts/yinchao_music.py create \
+  --prompt "温暖的中文民谣，木吉他，轻柔男声" \
+  --genre "folk" \
+  --instruments "acoustic guitar" \
+  --language "mandarin" \
+  --gender "Male"
 ```
 
 生成纯音乐：
 
 ```bash
-python3 skills/yinchao-ai-music/scripts/yinchao_music.py instrumental \
-  --prompt "轻快的原声吉他 BGM，适合咖啡馆氛围"
+python3 skills/yinchao-ai-music/scripts/yinchao_music.py create \
+  --instrumental \
+  --prompt "轻快的原声吉他 BGM，适合咖啡馆氛围" \
+  --instruments "acoustic guitar"
 ```
 
 脚本默认输出适合 Agent 和工作流消费的精简 JSON；添加 `--human` 可输出歌名、试听地址和可用的歌词。

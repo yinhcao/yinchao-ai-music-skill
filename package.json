@@ -1,7 +1,7 @@
 {
   "name": "yinchao-ai-music",
-  "version": "1.6.0",
-  "description": "Generate complete AI songs, instrumentals, and BGM with YinChao, including lyrics-to-song and reference-audio creation.",
+  "version": "1.7.0",
+  "description": "Generate complete AI songs, instrumentals, and BGM with YinChao v4.5, including lyrics-to-song, image-to-music, style tags, and reference-audio creation.",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
