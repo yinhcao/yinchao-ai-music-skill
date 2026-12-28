@@ -11,19 +11,23 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 CHANNEL = "github"
 CHANNEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFAULT_BASE_URL = "https://open.yinchaoyongxian.com"
+DEFAULT_REFERENCE_PROMPT = "参考这段音频的整体风格和结构，创作一首新歌"
+SIMILARITY_UNAVAILABLE = "参考创作不再支持 --similarity，请移除此参数，用 --prompt 描述希望保留或改变的音乐特征"
 DEFAULT_LYRIC_SONG_PROMPT = "根据提供的歌词创作并演唱一首完整歌曲，不改写歌词"
 EXTENSION_UNAVAILABLE = "音潮开放平台已下线歌曲扩写/续写能力，无法提交新任务；已有任务可用 status 查询"
+SUBMISSION_UNKNOWN = "无法确认任务是否已提交。请先核对平台任务记录，不要重复提交，以免重复计费。"
 TERMINAL_STATUSES = {"done", "fail", "cancelled"}
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -42,75 +46,120 @@ ALLOWED_IMAGE_TYPES = {
     ".png": "image/png",
     ".webp": "image/webp",
 }
-V45_GENRES = (
-    "pop",
-    "rock",
-    "electronic",
-    "hiphop",
-    "rnb",
-    "soul",
-    "jazz",
-    "blues",
-    "country",
-    "folk",
-    "classical",
-    "opera",
-    "orchestral",
-    "soundtrack",
-    "ambient",
-    "experimental",
-    "alternative",
-    "indie",
-    "metal",
-    "punk",
-    "reggae",
-    "latin",
-    "world",
-    "dance",
-    "disco",
-    "funk",
-    "newage",
-    "techno",
-    "house",
-    "trance",
-    "dubstep",
-    "drumandbass",
-    "triphop",
-    "electropop",
-    "8bit",
-    "lofi",
-    "chiptune",
-    "postrock",
-    "choir",
-)
-V45_INSTRUMENTS = (
-    "lead vocal",
-    "backing vocal",
-    "acoustic guitar",
-    "electric guitar",
-    "ukulele",
-    "mandolin",
-    "bass",
-    "synth bass",
-    "piano",
-    "electric piano",
-    "organ",
-    "accordion",
-    "harp",
-    "violin",
-    "cello",
-    "strings section",
-    "flute",
-    "saxophone",
-    "harmonica",
-    "brass section",
-    "orchestra",
-    "drum kit",
-    "percussion",
-    "mallet percussion",
-    "synthesizer",
-    "sound fx",
-)
+
+# 对齐开放平台 src/api/song_labels.json。各渠道分发单文件脚本，运行时无需其他仓库。
+MAX_PROMPT = 3000
+MAX_GENRES = 3
+MAX_INSTRUMENTS = 4
+LYRIC_TAG = re.compile(r"[\[【［〔〖][^\[\]【】［］〔〕〖〗\n]*[\]】］〕〗]")
+GENRES = {
+    "pop": "流行",
+    "rock": "摇滚",
+    "electronic": "电子",
+    "hiphop": "嘻哈/说唱",
+    "rnb": "R&B",
+    "soul": "灵魂乐",
+    "jazz": "爵士",
+    "blues": "布鲁斯",
+    "country": "乡村",
+    "folk": "民谣",
+    "classical": "古典",
+    "opera": "歌剧",
+    "orchestral": "管弦乐",
+    "soundtrack": "配乐/原声",
+    "ambient": "氛围",
+    "experimental": "实验",
+    "alternative": "另类",
+    "indie": "独立",
+    "metal": "金属",
+    "punk": "朋克",
+    "reggae": "雷鬼",
+    "latin": "拉丁",
+    "world": "世界音乐",
+    "dance": "舞曲",
+    "disco": "迪斯科",
+    "funk": "放克",
+    "newage": "新世纪",
+    "techno": "铁克诺",
+    "house": "浩室",
+    "trance": "迷幻舞曲",
+    "dubstep": "回响贝斯",
+    "drumandbass": "鼓打贝斯",
+    "triphop": "神游舞曲",
+    "electropop": "电子流行",
+    "8bit": "8位芯片",
+    "lofi": "低保真",
+    "chiptune": "芯片音乐",
+    "postrock": "后摇滚",
+    "choir": "合唱",
+}
+INSTRUMENTS = {
+    "acoustic guitar": "民谣吉他",
+    "nylon guitar": "古典吉他",
+    "electric guitar": "经典电吉他",
+    "electric guitar clean": "清音电吉他",
+    "electric guitar distortion": "失真电吉他",
+    "ukulele": "尤克里里",
+    "banjo": "班卓琴",
+    "mandolin": "曼陀林",
+    "sitar": "西塔琴",
+    "electric bass": "电贝斯",
+    "acoustic bass": "原声贝斯",
+    "synth bass": "合成贝斯",
+    "piano": "钢琴",
+    "electric piano clavinet": "击弦电钢琴",
+    "pipe organ": "管风琴",
+    "hammond organ": "电风琴",
+    "harpsichord": "羽管键琴",
+    "accordion": "手风琴",
+    "harp": "竖琴",
+    "violin": "小提琴",
+    "cello": "大提琴",
+    "strings section": "弦乐组",
+    "flute": "长笛",
+    "oboe": "双簧管",
+    "woodwind section": "木管组",
+    "saxophone": "萨克斯",
+    "bagpipes": "风笛",
+    "trumpet": "小号",
+    "trombone": "长号",
+    "french horn": "圆号",
+    "brass section": "铜管组",
+    "guzheng": "古筝",
+    "pipa": "琵琶",
+    "erhu": "二胡",
+    "dizi": "笛子",
+    "xiao": "箫",
+    "suona": "唢呐",
+    "hulusi": "葫芦丝",
+    "morin khuur": "马头琴",
+    "shakuhachi": "尺八",
+    "koto": "日本筝",
+    "shamisen": "三味线",
+    "drum kit": "架子鼓",
+    "drum machine": "鼓机",
+    "percussion": "打击乐",
+    "timpani": "定音鼓",
+    "chinese drum": "中国鼓",
+    "taiko": "太鼓",
+    "hand drum": "手鼓",
+    "marimba": "马林巴",
+    "tambourine": "铃鼓",
+    "shaker maraca": "沙锤",
+    "handpan": "手碟",
+    "synth lead": "合成器主音",
+    "synth pad": "合成器铺底",
+    "synth keys": "合成器键盘",
+    "rhodes wurlitzer": "经典电钢琴",
+    "harmonica melodica": "口琴类",
+    "tin whistle recorder": "哨口笛",
+    "metal bar mechanical bell": "木琴及钟琴类",
+}
+GENDERS = {
+    "male": "男声",
+    "female": "女声",
+    "child": "童声",
+}
 
 
 @dataclass
@@ -253,7 +302,11 @@ def _resolve_api_key(
     return ""
 
 
-def _read_error_detail(raw: bytes) -> str:
+def _read_error_detail(error: HTTPError) -> str:
+    try:
+        raw = error.read()
+    except (OSError, HTTPException):
+        return "连接中断，未能读取完整的错误信息"
     text = raw.decode("utf-8", errors="replace").strip()
     if not text:
         return "请求失败，服务端未返回错误详情"
@@ -266,7 +319,6 @@ def _read_error_detail(raw: bytes) -> str:
         if detail:
             return str(detail)
     return json.dumps(data, ensure_ascii=False)
-
 
 
 def _request_json(
@@ -305,7 +357,7 @@ def _request_json(
             with urlopen(request, timeout=timeout) as response:
                 raw = response.read()
         except HTTPError as exc:
-            detail = _read_error_detail(exc.read())
+            detail = _read_error_detail(exc)
             if (
                 method == "GET"
                 and exc.code in {429, 500, 502, 503, 504}
@@ -314,7 +366,7 @@ def _request_json(
                 time.sleep(2**attempt)
                 continue
             raise YinchaoAPIError(exc.code, detail) from None
-        except (URLError, TimeoutError) as exc:
+        except (OSError, HTTPException) as exc:
             if method == "GET" and attempt + 1 < attempts:
                 time.sleep(2**attempt)
                 continue
@@ -343,10 +395,12 @@ def _validate_prompt(prompt: str, *, max_length: int) -> str:
     return prompt
 
 
-def _validate_lyric(lyric: str, *, max_length: int = 3000) -> str:
+def _validate_lyric(lyric: str, *, max_length: int = 5000) -> str:
     lyric = lyric.strip()
     if len(lyric) > max_length:
         raise ValueError(f"歌词不能超过 {max_length} 个字符")
+    if lyric and not any(ch.isalnum() for ch in LYRIC_TAG.sub("", lyric)):
+        raise ValueError("歌词须在段落标签外包含唱词，自动写词请省略 --lyric")
     return lyric
 
 
@@ -365,10 +419,6 @@ def _validate_public_url(raw_url: str, *, label: str = "文件") -> str:
     return raw_url
 
 
-def _validate_audio_url(audio_url: str) -> str:
-    return _validate_public_url(audio_url, label="音频")
-
-
 def _parse_labels(values: Sequence[str] | None, *, label: str) -> list[str]:
     items: list[str] = []
     for raw in values or ():
@@ -381,6 +431,219 @@ def _parse_labels(values: Sequence[str] | None, *, label: str) -> list[str]:
     if any(len(item) > MAX_LABEL_LENGTH for item in items):
         raise ValueError(f"{label}每项不能超过 {MAX_LABEL_LENGTH} 个字符")
     return items
+
+
+def _label_key(value: str) -> str:
+    value = value.strip().casefold().removesuffix(" music").replace("&", "and")
+    return re.sub(r"[\s_.'’·-]+", "", value)
+
+
+def _label_lookup(
+    labels: dict[str, str], aliases: dict[str, list[str]]
+) -> dict[str, str]:
+    return {
+        _label_key(alias): name
+        for name, display in labels.items()
+        for alias in (name, display, *aliases.get(name, []))
+    }
+
+
+# 沿用 MCP 的旧标签映射。无法准确对应的描述放回提示词。
+_GENRES = _label_lookup(
+    GENRES,
+    {
+        "alternative": ["alternative rock"],
+        "rock": ["art rock", "hard rock", "pop rock", "摇滚乐"],
+        "classical": [
+            "art song",
+            "chamber",
+            "contemporary classical",
+            "modern classical",
+            "古典乐",
+        ],
+        "choir": ["choral"],
+        "soundtrack": ["cinematic", "film score", "配乐", "原声"],
+        "jazz": ["cool jazz"],
+        "dance": ["dance pop"],
+        "electronic": ["edm", "electronic&edm", "电子乐"],
+        "indie": ["indie folk", "indie pop"],
+        "hiphop": [
+            "jazz hip hop",
+            "melodic rap",
+            "pop rap",
+            "rap",
+            "trap",
+            "嘻哈",
+            "说唱",
+        ],
+        "opera": ["musicals and operas"],
+        "soul": ["neo soul"],
+        "punk": ["punk rock"],
+        "metal": ["symphonic metal"],
+        "electropop": ["synth pop"],
+        "folk": ["urban folk"],
+        "pop": ["流行乐"],
+        "ambient": ["氛围音乐"],
+    },
+)
+_INSTRUMENTS = _label_lookup(
+    INSTRUMENTS,
+    {
+        "electric bass": ["bass", "e bass", "贝斯"],
+        "harmonica melodica": ["harmonica", "melodica", "口琴"],
+        "marimba": ["mallet percussion", "xylophone"],
+        "acoustic guitar": ["ac guitar", "acoustic gtr", "木吉他", "原声吉他"],
+        "electric guitar": ["e guitar", "电吉他"],
+        "electric guitar clean": ["e guitar clean", "clean guitar"],
+        "electric guitar distortion": [
+            "e guitar distortion",
+            "distorted guitar",
+            "distortion guitar",
+        ],
+        "acoustic bass": ["upright bass"],
+        "electric piano clavinet": ["clavinet"],
+        "rhodes wurlitzer": ["rhodes", "wurlitzer"],
+        "hammond organ": ["hammond"],
+        "pipe organ": ["church organ"],
+        "strings section": [
+            "string",
+            "string section",
+            "strings",
+            "strings ensemble",
+            "弦乐",
+        ],
+        "brass section": ["brass", "horn"],
+        "woodwind section": ["woodwind", "woodwinds"],
+        "saxophone": ["sax"],
+        "flute": ["long笛"],
+        "tin whistle recorder": ["recorder", "tin whistle"],
+        "drum kit": [
+            "african kit",
+            "asian kit",
+            "drum set",
+            "drums",
+            "e drum",
+            "latin kit",
+            "orchestral kit",
+        ],
+        "percussion": [
+            "bass drum",
+            "cymbal",
+            "perc",
+            "snare",
+            "synth percussion",
+            "大鼓",
+        ],
+        "hand drum": ["bongo", "conga"],
+        "shaker maraca": ["maraca", "maracas", "shaker"],
+        "metal bar mechanical bell": [
+            "celesta",
+            "glockenspiel",
+            "music box",
+            "vibraphone",
+        ],
+        "synth pad": ["pad"],
+        "dizi": ["竹笛"],
+    },
+)
+_GENDERS = _label_lookup(
+    GENDERS,
+    {
+        "male": ["lead vocal male", "男主唱", "male vocal", "male vocals", "男"],
+        "female": [
+            "lead vocal female",
+            "女主唱",
+            "female vocal",
+            "female vocals",
+            "女",
+        ],
+        "child": [
+            "lead vocal child",
+            "童声主唱",
+            "child vocal",
+            "child vocals",
+            "儿童声",
+        ],
+    },
+)
+
+_VOCALS = {
+    "leadvocal",
+    "leadvocals",
+    "backingvocal",
+    "backingvocals",
+    "vocal",
+    "vocals",
+    "主唱",
+    "人声",
+    "和声",
+    "伴唱",
+}
+
+
+def _select_labels(
+    items: list[str], lookup: dict[str, str], limit: int
+) -> tuple[list[str], list[str]]:
+    selected: list[str] = []
+    extra: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        name = lookup.get(_label_key(item))
+        identity = name or item.casefold()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if name and len(selected) < limit:
+            selected.append(name)
+        else:
+            extra.append(item)
+    return selected, extra
+
+
+def _song_style(
+    *,
+    prompt: str,
+    instrumental: bool,
+    genre: list[str],
+    mood: list[str],
+    instruments: list[str],
+    gender: str,
+) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    genres, extra_genres = _select_labels(genre, _GENRES, MAX_GENRES)
+    # 旧调用可能把主唱混在乐器里。显式声部优先，主唱不占乐器名额。
+    voice = _GENDERS.get(_label_key(gender))
+    extra_gender = [gender] if gender and not instrumental and not voice else []
+    music = []
+    for item in instruments:
+        key = _label_key(item)
+        if lead := _GENDERS.get(key):
+            voice = voice or lead
+        elif not (instrumental and key in _VOCALS):
+            music.append(item)
+    selected, extra_instruments = _select_labels(music, _INSTRUMENTS, MAX_INSTRUMENTS)
+    if genres:
+        fields["genre"] = genres
+    if selected:
+        fields["instruments"] = selected
+    if voice and not instrumental:
+        fields["gender"] = voice
+
+    # v5.0 拒绝 mood。原提示词优先，剩余空间只追加完整描述。
+    for label, items in (
+        ("情绪", mood),
+        ("演唱声部", extra_gender),
+        ("曲风", extra_genres),
+        ("乐器", extra_instruments),
+    ):
+        separator = ("\n" if prompt else "") + label + "为 "
+        for item in dict.fromkeys(items):
+            if len(prompt) + len(separator) + len(item) <= MAX_PROMPT:
+                prompt += separator + item
+                separator = "、"
+    if prompt:
+        fields["prompt"] = prompt
+    return fields
 
 
 def _upload_local_file(
@@ -455,8 +718,8 @@ def _upload_local_file(
     except HTTPError as exc:
         if progress:
             print(" 失败", file=sys.stderr, flush=True)
-        raise YinchaoAPIError(exc.code, _read_error_detail(exc.read())) from None
-    except (URLError, TimeoutError) as exc:
+        raise YinchaoAPIError(exc.code, _read_error_detail(exc)) from None
+    except (OSError, HTTPException) as exc:
         if progress:
             print(" 失败", file=sys.stderr, flush=True)
         detail = exc.reason if isinstance(exc, URLError) else exc
@@ -482,16 +745,16 @@ def upload_audio_file(
     file_path: str,
     api_key: str,
     *,
-    upload_type: str,
+    upload_type: str = "audio",
     base_url: str = DEFAULT_BASE_URL,
     progress: bool = True,
 ) -> str:
-    if upload_type != "reference":
-        raise ValueError("仅支持参考音频上传；歌曲扩写能力已下线")
+    if upload_type != "audio":
+        raise ValueError("音频上传请使用 audio，歌曲扩写已下线")
     return _upload_local_file(
         file_path,
         api_key,
-        upload_type="reference",
+        upload_type=upload_type,
         allowed_types=ALLOWED_AUDIO_TYPES,
         max_bytes=MAX_UPLOAD_BYTES,
         label="音频",
@@ -531,8 +794,8 @@ def upload_media_url(
     base_url: str = DEFAULT_BASE_URL,
     progress: bool = True,
 ) -> str:
-    if upload_type not in {"reference", "image"}:
-        raise ValueError("URL 上传仅支持 reference 或 image 类型")
+    if upload_type not in {"audio", "image"}:
+        raise ValueError("URL 上传仅支持 audio 或 image 类型")
     label = "图片" if upload_type == "image" else "音频"
     validated = _validate_public_url(url, label=label)
     if progress:
@@ -558,6 +821,16 @@ def upload_media_url(
     if progress:
         print(" 完成", file=sys.stderr, flush=True)
     return upload_id
+
+
+def _has_media_source(label: str, *sources: str | None) -> bool:
+    # 空的变量展开不能让带参考素材的请求退化成一次无参考创作。
+    for value in sources:
+        if value is not None:
+            if not value.strip():
+                raise ValueError(f"{label}来源不能为空，请检查文件路径、链接或 ID")
+            return True
+    return False
 
 
 def prepare_image_source(
@@ -606,7 +879,7 @@ def prepare_create_reference(
         upload_id = upload_audio_file(
             audio_file,
             api_key,
-            upload_type="reference",
+            upload_type="audio",
             base_url=base_url,
             progress=progress,
         )
@@ -615,7 +888,7 @@ def prepare_create_reference(
         upload_id = upload_media_url(
             audio_url,
             api_key,
-            upload_type="reference",
+            upload_type="audio",
             base_url=base_url,
             progress=progress,
         )
@@ -631,38 +904,6 @@ def prepare_create_reference(
             raise ValueError("平台歌曲 ID 不能为空")
         return {"audio_type": "audio_id", "audio_content": audio_id}
     return None
-
-
-def prepare_audio_source(
-    *,
-    audio_file: str | None,
-    audio_url: str | None,
-    audio_id: str | None,
-    api_key: str,
-    upload_type: str,
-    base_url: str = DEFAULT_BASE_URL,
-    progress: bool = True,
-) -> dict[str, str]:
-    if audio_file:
-        upload_id = upload_audio_file(
-            audio_file,
-            api_key,
-            upload_type=upload_type,
-            base_url=base_url,
-            progress=progress,
-        )
-        return {"audio_type": "upload_id", "audio_content": upload_id}
-    if audio_url:
-        return {
-            "audio_type": "audio_url",
-            "audio_content": _validate_audio_url(audio_url),
-        }
-    if audio_id:
-        audio_id = audio_id.strip()
-        if not audio_id:
-            raise ValueError("平台歌曲 ID 不能为空")
-        return {"audio_type": "audio_id", "audio_content": audio_id}
-    raise ValueError("必须提供本地音频、音频 URL 或平台歌曲 ID")
 
 
 def generate_lyrics(
@@ -688,19 +929,22 @@ def _validate_create_inputs(
     instrumental: bool = False,
     title: str = "",
     has_image: bool = False,
+    has_reference: bool = False,
     lyrics_mode: str = "full",
     language: str = "",
     genre: Sequence[str] | None = None,
     mood: Sequence[str] | None = None,
     instruments: Sequence[str] | None = None,
     gender: str = "",
+    timbre_id: str | None = None,
+    lyric_timing: bool = False,
     count: int = 2,
 ) -> dict[str, Any]:
     _validate_count(count)
     prompt = prompt.strip()
-    if len(prompt) > 3000:
-        raise ValueError("提示词不能超过 3000 个字符")
-    lyric = _validate_lyric(lyric, max_length=5000)
+    if len(prompt) > MAX_PROMPT:
+        raise ValueError(f"提示词不能超过 {MAX_PROMPT} 个字符")
+    lyric = _validate_lyric(lyric)
     title = title.strip()
     if len(title) > 100:
         raise ValueError("歌名不能超过 100 个字符")
@@ -712,29 +956,47 @@ def _validate_create_inputs(
     gender = gender.strip()
     if len(gender) > 32:
         raise ValueError("演唱声部不能超过 32 个字符")
-    clean_genre = _parse_labels(genre, label="曲风")
-    clean_mood = _parse_labels(mood, label="情绪")
-    clean_instruments = _parse_labels(instruments, label="乐器")
+    if not isinstance(lyric_timing, bool):
+        raise ValueError("歌词打轴参数必须是布尔值")
+    fields = _song_style(
+        prompt=prompt,
+        instrumental=instrumental,
+        genre=_parse_labels(genre, label="曲风"),
+        mood=_parse_labels(mood, label="情绪"),
+        instruments=_parse_labels(instruments, label="乐器"),
+        gender=gender,
+    )
 
     if instrumental:
         if lyric:
             raise ValueError("纯音乐不能传歌词")
-        if not any((prompt, has_image, clean_genre, clean_instruments, clean_mood)):
-            raise ValueError("纯音乐至少需要提示词、图片、曲风、乐器或情绪中的一项")
-    elif not any((prompt, lyric, has_image)):
-        raise ValueError("人声歌曲至少需要提示词、歌词或图片中的一项")
-
-    return {
-        "prompt": prompt,
-        "lyric": lyric,
-        "title": title,
-        "lyrics_mode": lyrics_mode,
-        "language": language,
-        "genre": clean_genre,
-        "mood": clean_mood,
-        "instruments": clean_instruments,
-        "gender": gender,
-    }
+        if timbre_id is not None:
+            raise ValueError("纯音乐不能指定音色")
+        if lyric_timing:
+            raise ValueError("纯音乐不能启用歌词打轴")
+        if not (fields or has_image or has_reference):
+            raise ValueError("纯音乐至少需要提示词、图片、曲风、乐器或参考音频中的一项")
+    else:
+        # 风格转换附加的文字不能代替人声歌曲所需的原始创作素材。
+        if not (prompt or lyric or has_image):
+            raise ValueError("人声歌曲至少需要提示词、歌词或图片中的一项")
+        if timbre_id is not None:
+            try:
+                fields["timbre_id"] = str(UUID(timbre_id.strip()))
+            except ValueError:
+                raise ValueError("请提供有效的已有音色 ID（UUID）") from None
+        if lyric_timing:
+            fields["lyric_timing"] = True
+        if lyric:
+            fields["lyric"] = lyric
+        else:
+            if lyrics_mode != "full":
+                fields["lyrics_mode"] = lyrics_mode
+            if language:
+                fields["language"] = language
+    if title:
+        fields["title"] = title
+    return fields
 
 
 def submit_create(
@@ -751,6 +1013,8 @@ def submit_create(
     mood: Sequence[str] | None = None,
     instruments: Sequence[str] | None = None,
     gender: str = "",
+    timbre_id: str | None = None,
+    lyric_timing: bool = False,
     reference_audio: dict[str, str] | None = None,
     count: int = 2,
     base_url: str = DEFAULT_BASE_URL,
@@ -762,50 +1026,49 @@ def submit_create(
         instrumental=instrumental,
         title=title,
         has_image=bool(image_id),
+        has_reference=reference_audio is not None,
         lyrics_mode=lyrics_mode,
         language=language,
         genre=genre,
         mood=mood,
         instruments=instruments,
         gender=gender,
+        timbre_id=timbre_id,
+        lyric_timing=lyric_timing,
         count=count,
     )
 
     payload: dict[str, Any] = {
-        "model": "v4.5",
+        "model": "v5.0",
         "instrumental": instrumental,
         "n": count,
+        **cleaned,
     }
-    if cleaned["prompt"]:
-        payload["prompt"] = cleaned["prompt"]
-    if cleaned["lyric"]:
-        payload["lyric"] = cleaned["lyric"]
-    if cleaned["title"]:
-        payload["title"] = cleaned["title"]
     if image_id:
         payload["image_id"] = image_id
-    if cleaned["lyrics_mode"] != "full":
-        payload["lyrics_mode"] = cleaned["lyrics_mode"]
-    if cleaned["language"]:
-        payload["language"] = cleaned["language"]
-    if cleaned["genre"]:
-        payload["genre"] = cleaned["genre"]
-    if cleaned["mood"]:
-        payload["mood"] = cleaned["mood"]
-    if cleaned["instruments"]:
-        payload["instruments"] = cleaned["instruments"]
-    if cleaned["gender"]:
-        payload["gender"] = cleaned["gender"]
     if reference_audio is not None:
-        payload["reference_audio"] = reference_audio
-    return _request_json(
-        "POST",
-        "/api/v1/song/create",
-        api_key,
-        payload=payload,
-        base_url=base_url,
-        timeout=60,
-    )
+        if reference_audio.get("audio_type") not in {"audio_id", "upload_id"}:
+            raise ValueError("参考音频仅支持 audio_id 或 upload_id，公网链接请先转存")
+        if not reference_audio.get("audio_content", "").strip():
+            raise ValueError("参考音频 ID 不能为空")
+        payload["reference_audio"] = {
+            "audio_type": reference_audio["audio_type"],
+            "audio_content": reference_audio["audio_content"].strip(),
+        }
+    try:
+        return _request_json(
+            "POST",
+            "/api/v1/song/create",
+            api_key,
+            payload=payload,
+            base_url=base_url,
+            timeout=60,
+        )
+    except YinchaoAPIError as exc:
+        # 连接中断或网关出错时，服务端可能已经创建了计费任务。
+        if exc.status is None or exc.status == 408 or exc.status >= 500:
+            raise YinchaoAPIError(exc.status, f"{exc.detail}。{SUBMISSION_UNKNOWN}") from None
+        raise
 
 
 def submit_song(
@@ -816,27 +1079,15 @@ def submit_song(
     count: int = 2,
     base_url: str = DEFAULT_BASE_URL,
 ) -> dict[str, Any]:
-    _validate_count(count)
-    lyric = _validate_lyric(lyric, max_length=5000)
     prompt = prompt.strip()
-    if not prompt and not lyric:
+    if not prompt and not lyric.strip():
         raise ValueError("生成歌曲时提示词和歌词不能同时为空")
-    if not prompt:
-        prompt = DEFAULT_LYRIC_SONG_PROMPT
-    prompt = _validate_prompt(prompt, max_length=3000)
-    return _request_json(
-        "POST",
-        "/api/v1/song/generate",
+    return submit_create(
         api_key,
-        payload={
-            "model": "v4.5",
-            "task_type": "normal",
-            "prompt": prompt,
-            "lyric": lyric,
-            "n": count,
-        },
+        prompt=prompt or DEFAULT_LYRIC_SONG_PROMPT,
+        lyric=lyric,
+        count=count,
         base_url=base_url,
-        timeout=60,
     )
 
 
@@ -847,18 +1098,12 @@ def submit_instrumental(
     count: int = 2,
     base_url: str = DEFAULT_BASE_URL,
 ) -> dict[str, Any]:
-    _validate_count(count)
-    return _request_json(
-        "POST",
-        "/api/v1/song/instrumental",
+    return submit_create(
         api_key,
-        payload={
-            "model": "v4.5",
-            "prompt": _validate_prompt(prompt, max_length=3000),
-            "n": count,
-        },
+        prompt=_validate_prompt(prompt, max_length=3000),
+        instrumental=True,
+        count=count,
         base_url=base_url,
-        timeout=60,
     )
 
 
@@ -868,32 +1113,30 @@ def submit_reference(
     *,
     prompt: str,
     lyric: str = "",
-    similarity: float = 0.8,
+    similarity: float | None = None,
     count: int = 2,
     base_url: str = DEFAULT_BASE_URL,
 ) -> dict[str, Any]:
-    _validate_count(count)
-    lyric = _validate_lyric(lyric)
-    prompt = prompt.strip()
-    if prompt:
-        prompt = _validate_prompt(prompt, max_length=1000)
-    if similarity not in {0.2, 0.8, 1.3, 1.5}:
-        raise ValueError("相似度只能是 0.2、0.8、1.3 或 1.5")
-    return _request_json(
-        "POST",
-        "/api/v1/song/generate",
+    if similarity is not None:
+        raise ValueError(SIMILARITY_UNAVAILABLE)
+    prompt = prompt.strip() or DEFAULT_REFERENCE_PROMPT
+    # 兼容直接调用旧 Python 函数并传公网链接的调用方，创作接口只接收 ID。
+    if reference_audio.get("audio_type") == "audio_url":
+        _validate_create_inputs(prompt=prompt, lyric=lyric, count=count)
+        upload_id = upload_media_url(
+            reference_audio.get("audio_content", ""),
+            api_key,
+            upload_type="audio",
+            base_url=base_url,
+        )
+        reference_audio = {"audio_type": "upload_id", "audio_content": upload_id}
+    return submit_create(
         api_key,
-        payload={
-            "model": "v3.5",
-            "task_type": "reference",
-            "prompt": prompt,
-            "lyric": lyric,
-            "reference_audio": reference_audio,
-            "similarity": similarity,
-            "n": count,
-        },
+        prompt=prompt,
+        lyric=lyric,
+        reference_audio=reference_audio,
+        count=count,
         base_url=base_url,
-        timeout=60,
     )
 
 
@@ -942,16 +1185,40 @@ def _finish_progress(message: str, *, enabled: bool) -> None:
         print(f" {message}", file=sys.stderr, flush=True)
 
 
+def _require_task_id(task: dict[str, Any]) -> str:
+    task_id = task.get("id")
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise YinchaoAPIError(None, f"提交响应中缺少任务 ID。{SUBMISSION_UNKNOWN}")
+    return task_id.strip()
+
+
 def _task_statuses(task: dict[str, Any]) -> tuple[str, ...]:
     choices = task.get("choices")
     if not isinstance(choices, list) or not choices:
         return ()
 
     return tuple(
-        str(choice.get("status") or "unknown")
+        str(choice.get("status") or "unknown").strip()
         for choice in choices
         if isinstance(choice, dict)
     )
+
+
+def _all_finished(statuses: tuple[str, ...], expected_count: int | None) -> bool:
+    return len(statuses) >= (expected_count or 1) and set(statuses) <= TERMINAL_STATUSES
+
+
+def _submission_snapshot(task: dict[str, Any], expected_count: int) -> dict[str, Any]:
+    """不发起查询，保留提交时已经返回的各版本结果。"""
+    task_id = _require_task_id(task)
+    statuses = _task_statuses(task)
+    if TERMINAL_STATUSES.isdisjoint(statuses):
+        state = "submitted"
+    elif _all_finished(statuses, expected_count):
+        state = "finished"
+    else:
+        state = "processing"
+    return {**task, "id": task_id, "submission_state": state}
 
 
 def wait_for_task(
@@ -966,9 +1233,7 @@ def wait_for_task(
     base_url: str = DEFAULT_BASE_URL,
     expected_count: int | None = None,
 ) -> dict[str, Any]:
-    task_id = str(task.get("id") or "")
-    if not task_id:
-        raise YinchaoAPIError(None, "提交响应中缺少任务 ID")
+    task_id = _require_task_id(task)
 
     started_at = time.monotonic()
     deadline = started_at + timeout
@@ -980,8 +1245,7 @@ def wait_for_task(
         while time.monotonic() < deadline:
             now = time.monotonic()
             statuses = _task_statuses(latest)
-            has_all_choices = expected_count is None or len(statuses) >= expected_count
-            if statuses and has_all_choices and set(statuses) <= TERMINAL_STATUSES:
+            if _all_finished(statuses, expected_count):
                 if set(statuses) == {"done"}:
                     _finish_progress("完成", enabled=progress)
                 else:
@@ -995,7 +1259,7 @@ def wait_for_task(
             time.sleep(interval)
             latest = query_task(task_id, api_key, base_url=base_url)
     except YinchaoAPIError as exc:
-        latest.setdefault("id", task_id)
+        latest["id"] = task_id
         latest["polling_error"] = True
         latest["message"] = (
             f"暂时无法查询任务状态：{exc}。"
@@ -1004,13 +1268,13 @@ def wait_for_task(
         _finish_progress("查询暂时中断", enabled=progress)
         return latest
     except KeyboardInterrupt:
-        latest.setdefault("id", task_id)
+        latest["id"] = task_id
         latest["polling_interrupted"] = True
         latest["message"] = "已停止等待，任务仍可能在生成，请保留任务 ID 稍后查询"
         _finish_progress("已停止等待", enabled=progress)
         return latest
 
-    latest.setdefault("id", task_id)
+    latest["id"] = task_id
     latest["polling_timeout"] = True
     latest["message"] = "轮询超时，任务可能仍在生成，请保留任务 ID 稍后查询"
     _finish_progress("等待超时", enabled=progress)
@@ -1026,11 +1290,27 @@ def _format_lyrics(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _song_metadata(choice: dict[str, Any]) -> dict[str, str]:
+    """仅保留可复用的成品 ID 和服务端实际返回的打轴信息。"""
+    fields = {}
+    song_id = str(choice.get("id") or "").strip()
+    if song_id:
+        fields["song_id"] = song_id
+    timing = choice.get("lyric_timing_status")
+    if timing in ("pending", "ready", "failed"):
+        fields["lyric_timing_status"] = timing
+        url = str(choice.get("lyric_timing_url") or "").strip()
+        if timing == "ready" and url.startswith(("https://", "http://")):
+            fields["lyric_timing_url"] = url
+    return fields
+
+
 def _format_song_choice(
     choice: dict[str, Any],
     *,
     index: int,
     total: int,
+    timing_requested: bool = False,
 ) -> str:
     status = str(choice.get("status") or "")
     prefix = f"歌曲 {index}\n" if total > 1 else ""
@@ -1043,6 +1323,13 @@ def _format_song_choice(
             return f"{prefix}生成结果无效\n原因：服务端未返回可播放的音频地址"
         lines = [f"{prefix}歌名：《{title}》" if title else f"{prefix}歌曲结果"]
         lines.extend(["", "试听/下载：", audio_url])
+        metadata = _song_metadata(choice)
+        if "song_id" in metadata:
+            lines.append(f"歌曲 ID：{metadata['song_id']}")
+        if "lyric_timing_url" in metadata:
+            lines.extend(["", "逐字歌词（JSON）：", metadata["lyric_timing_url"]])
+        elif timing_requested or "lyric_timing_status" in metadata:
+            lines.append("逐字歌词暂不可用，仍可使用成品音频。")
         if lyric:
             lines.extend(["", "歌词：", lyric])
         return "\n".join(lines)
@@ -1059,9 +1346,10 @@ def _format_song_choice(
     return f"{prefix}歌曲仍在生成（{label}）"
 
 
-def _format_song(result: dict[str, Any]) -> str:
-    if result.get("submitted_only"):
-        task_id = str(result.get("id") or "未知").strip()
+def _format_song(result: dict[str, Any], *, timing_requested: bool = False) -> str:
+    state = result.get("submission_state")
+    task_id = str(result.get("id") or "未知").strip()
+    if state == "submitted":
         return (
             "歌曲任务已提交\n"
             f"任务 ID：{task_id}\n\n"
@@ -1073,7 +1361,6 @@ def _format_song(result: dict[str, Any]) -> str:
         or result.get("polling_interrupted")
         or result.get("polling_error")
     ):
-        task_id = str(result.get("id") or "未知").strip()
         if result.get("polling_error"):
             headline = "暂时无法查询歌曲状态"
         elif result.get("polling_interrupted"):
@@ -1088,19 +1375,27 @@ def _format_song(result: dict[str, Any]) -> str:
 
     choices = result.get("choices")
     if not isinstance(choices, list) or not choices:
-        task_id = str(result.get("id") or "未知").strip()
         return f"暂未取得歌曲结果\n任务 ID：{task_id}"
 
     valid_choices = [choice for choice in choices if isinstance(choice, dict)]
     if not valid_choices:
-        task_id = str(result.get("id") or "未知").strip()
         return f"暂未取得歌曲结果\n任务 ID：{task_id}"
 
     blocks = [
-        _format_song_choice(choice, index=index, total=len(valid_choices))
+        _format_song_choice(
+            choice,
+            index=index,
+            total=len(valid_choices),
+            timing_requested=timing_requested,
+        )
         for index, choice in enumerate(valid_choices, start=1)
     ]
-    return "\n\n----------------------------------------\n\n".join(blocks)
+    text = "\n\n----------------------------------------\n\n".join(blocks)
+    if state:
+        text += f"\n\n任务 ID：{task_id}"
+    if state == "processing":
+        text += "\n部分版本尚未返回最终结果，请稍后使用 status 继续查询原任务。"
+    return text
 
 
 def _normalize_lyrics(result: dict[str, Any]) -> dict[str, Any]:
@@ -1122,15 +1417,14 @@ def _normalize_lyrics(result: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_song(result: dict[str, Any]) -> dict[str, Any]:
     task_id = str(result.get("id") or "").strip()
-    if result.get("submitted_only"):
+    state = result.get("submission_state")
+    if state == "submitted":
         return {
             "ok": True,
             "type": "song",
             "status": "submitted",
             "task_id": task_id,
-            "message": str(
-                result.get("message") or "任务已提交，请稍后使用 status 命令继续查询"
-            ).strip(),
+            "message": "任务已提交，请稍后使用 status 命令继续查询原任务",
         }
 
     choices = result.get("choices")
@@ -1140,7 +1434,7 @@ def _normalize_song(result: dict[str, Any]) -> dict[str, Any]:
         else []
     )
 
-    songs: list[dict[str, str]] = []
+    songs: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     pending = False
 
@@ -1160,7 +1454,10 @@ def _normalize_song(result: dict[str, Any]) -> dict[str, Any]:
             song = {
                 "audio_url": audio_url,
                 "lyric": str(choice.get("lyric") or "").strip(),
+                **_song_metadata(choice),
             }
+            if len(valid_choices) > 1:
+                song["index"] = index
             title = str(choice.get("title") or "").strip()
             if title:
                 song["title"] = title
@@ -1183,6 +1480,7 @@ def _normalize_song(result: dict[str, Any]) -> dict[str, Any]:
         result.get("polling_timeout")
         or result.get("polling_interrupted")
         or result.get("polling_error")
+        or state == "processing"
         or pending
         or not valid_choices
     ):
@@ -1216,6 +1514,7 @@ def _normalize_song(result: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": True,
         "type": "song",
+        **({"task_id": task_id} if state == "finished" else {}),
         "songs": songs,
     }
 
@@ -1271,7 +1570,7 @@ def _add_audio_source_options(
     source = parser.add_mutually_exclusive_group(required=required)
     source.add_argument(
         "--audio-file",
-        help="本地 MP3/WAV 文件路径，最大 100MB，时长 30 秒至 8 分钟",
+        help="本地 MP3/WAV 文件路径，最大 100MB，默认时长 15 秒至 10 分钟",
     )
     source.add_argument(
         "--audio-url",
@@ -1281,11 +1580,10 @@ def _add_audio_source_options(
         "--audio-id",
         help="音潮开放平台已经生成的歌曲 ID",
     )
-    if not required:
-        source.add_argument(
-            "--audio-upload-id",
-            help="已通过文件上传接口上传的参考音频文件 ID",
-        )
+    source.add_argument(
+        "--audio-upload-id",
+        help="已通过文件上传接口上传的音频文件 ID",
+    )
 
 
 def _add_image_source_options(parser: argparse.ArgumentParser) -> None:
@@ -1337,7 +1635,7 @@ def _add_wait_options(
         parser.add_argument(
             "--no-wait",
             action="store_true",
-            help="提交任务后立即返回任务 ID，不等待生成完成",
+            help="提交后返回任务 ID 和已有结果，不额外查询",
         )
     _add_output_options(parser)
 
@@ -1364,7 +1662,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     create = subparsers.add_parser(
         "create",
-        help="统一创作入口（推荐，v4.5）：支持人声/纯音乐、歌词、图片、风格标签与参考音频",
+        help="统一创作入口（推荐，v5.0）：支持人声/纯音乐、歌词、图片、风格标签与参考音频",
     )
     create.add_argument(
         "--prompt",
@@ -1374,7 +1672,7 @@ def _build_parser() -> argparse.ArgumentParser:
     create.add_argument(
         "--lyric",
         default="",
-        help="可选的自定义歌词，最大 5000 字符（纯音乐不能传）",
+        help="自定义歌词最多 5000 字符，段落标签外须有唱词，纯音乐不传",
     )
     create.add_argument(
         "--instrumental",
@@ -1401,24 +1699,33 @@ def _build_parser() -> argparse.ArgumentParser:
         "--genre",
         action="append",
         default=[],
-        help="曲风标签（可重复传或逗号分隔，最多 10 项），如 pop、rock、folk",
+        help="曲风最多 3 个标准值，支持中文和逗号分隔，如 流行、folk",
     )
     create.add_argument(
         "--mood",
         action="append",
         default=[],
-        help="情绪标签（可重复传或逗号分隔，最多 10 项），如 warm、melancholic",
+        help="旧版情绪标签，尽量合入提示词，建议直接在 --prompt 描述",
     )
     create.add_argument(
         "--instruments",
         action="append",
         default=[],
-        help="乐器标签（可重复传或逗号分隔，最多 10 项），如 piano、acoustic guitar",
+        help="乐器最多 4 个标准值，支持中文和逗号分隔，如 钢琴、acoustic guitar",
     )
     create.add_argument(
         "--gender",
         default="",
-        help="演唱声部，最大 32 字符，如 Female、Male；纯音乐不生效",
+        help="主唱可选 male、female、child 或男声、女声、童声，纯音乐忽略",
+    )
+    create.add_argument(
+        "--timbre-id",
+        help="使用当前账号已有的音色 ID（UUID），仅人声歌曲，可同时参考音频",
+    )
+    create.add_argument(
+        "--lyric-timing",
+        action="store_true",
+        help="人声歌曲额外返回逐字歌词 JSON 链接，默认关闭",
     )
     _add_image_source_options(create)
     _add_audio_source_options(create, required=False)
@@ -1467,21 +1774,16 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_audio_source_options(reference)
     reference.add_argument(
         "--prompt",
-        default="参考这段音频的整体风格和结构，创作一首新歌",
-        help="希望保留或改变的风格、律动、情绪等",
+        default=DEFAULT_REFERENCE_PROMPT,
+        help="希望保留或改变的风格、律动、情绪等，最大 3000 字符",
     )
     reference.add_argument(
         "--lyric",
         default="",
-        help="可选的自定义歌词，最大 3000 字符",
+        help="可选的自定义歌词，最大 5000 字符",
     )
-    reference.add_argument(
-        "--similarity",
-        type=float,
-        choices=(0.2, 0.8, 1.3, 1.5),
-        default=0.8,
-        help="与参考音频的相似度，默认 0.8",
-    )
+    # 旧命令显式指定相似度时给出迁移提示，避免用户误以为参数生效。
+    reference.add_argument("--similarity", help=argparse.SUPPRESS)
     reference.add_argument(
         "--n",
         type=int,
@@ -1527,11 +1829,17 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
+def main(*, require_env_key: bool = False) -> int:
     parser = _build_parser()
     args = parser.parse_args()
     if args.command == "extend":
         _print_cli_error(args, EXTENSION_UNAVAILABLE)
+        return 1
+    if args.command == "reference" and args.similarity is not None:
+        _print_cli_error(args, SIMILARITY_UNAVAILABLE)
+        return 1
+    if require_env_key and not os.environ.get(API_KEY_ENV, "").strip():
+        _print_cli_error(args, "请在会话凭证库配置 ENV 凭证 YINCHAO_API_KEY，并关联到本次会话。")
         return 1
     try:
         api_key = _resolve_api_key(env_file=args.env_file)
@@ -1555,20 +1863,37 @@ def main() -> int:
                 base_url=DEFAULT_BASE_URL,
             )
         elif args.command in {"create", "song", "instrumental", "reference"}:
+            if not args.no_wait:
+                _validate_wait_options(args)
             if args.command == "create":
+                # 上传前和提交时共用一组参数，避免预检与实际请求不一致。
+                options = {
+                    "prompt": args.prompt,
+                    "lyric": args.lyric,
+                    "instrumental": args.instrumental,
+                    "title": args.title,
+                    "lyrics_mode": args.lyrics_mode,
+                    "language": args.language,
+                    "genre": args.genre,
+                    "mood": args.mood,
+                    "instruments": args.instruments,
+                    "gender": args.gender,
+                    "timbre_id": args.timbre_id,
+                    "lyric_timing": args.lyric_timing,
+                    "count": args.n,
+                }
                 _validate_create_inputs(
-                    prompt=args.prompt,
-                    lyric=args.lyric,
-                    instrumental=args.instrumental,
-                    title=args.title,
-                    has_image=bool(args.image_file or args.image_url or args.image_id),
-                    lyrics_mode=args.lyrics_mode,
-                    language=args.language,
-                    genre=args.genre,
-                    mood=args.mood,
-                    instruments=args.instruments,
-                    gender=args.gender,
-                    count=args.n,
+                    **options,
+                    has_image=_has_media_source(
+                        "图片", args.image_file, args.image_url, args.image_id
+                    ),
+                    has_reference=_has_media_source(
+                        "参考音频",
+                        args.audio_file,
+                        args.audio_url,
+                        args.audio_id,
+                        args.audio_upload_id,
+                    ),
                 )
                 image_id = prepare_image_source(
                     image_file=args.image_file,
@@ -1589,19 +1914,9 @@ def main() -> int:
                 )
                 submitted = submit_create(
                     api_key,
-                    prompt=args.prompt,
-                    lyric=args.lyric,
-                    instrumental=args.instrumental,
-                    title=args.title,
+                    **options,
                     image_id=image_id,
-                    lyrics_mode=args.lyrics_mode,
-                    language=args.language,
-                    genre=args.genre,
-                    mood=args.mood,
-                    instruments=args.instruments,
-                    gender=args.gender,
                     reference_audio=reference_audio,
-                    count=args.n,
                     base_url=DEFAULT_BASE_URL,
                 )
                 if args.instrumental:
@@ -1628,31 +1943,34 @@ def main() -> int:
                 )
                 progress_label = "纯音乐生成中"
             else:
-                audio_source = prepare_audio_source(
+                _validate_create_inputs(
+                    prompt=args.prompt.strip() or DEFAULT_REFERENCE_PROMPT,
+                    lyric=args.lyric,
+                    count=args.n,
+                )
+                audio_source = prepare_create_reference(
                     audio_file=args.audio_file,
                     audio_url=args.audio_url,
                     audio_id=args.audio_id,
                     api_key=api_key,
-                    upload_type=args.command,
+                    audio_upload_id=args.audio_upload_id,
                     base_url=DEFAULT_BASE_URL,
                     progress=not args.quiet,
                 )
+                if audio_source is None:
+                    raise ValueError("必须提供有效的参考音频文件、链接或 ID")
                 submitted = submit_reference(
                     audio_source,
                     api_key,
                     prompt=args.prompt,
                     lyric=args.lyric,
-                    similarity=args.similarity,
                     count=args.n,
                     base_url=DEFAULT_BASE_URL,
                 )
                 progress_label = "歌曲仿写中"
             if args.no_wait:
-                result = dict(submitted)
-                result["submitted_only"] = True
-                result["message"] = "任务已提交，请稍后使用 status 命令继续查询原任务"
+                result = _submission_snapshot(submitted, args.n)
             else:
-                _validate_wait_options(args)
                 result = wait_for_task(
                     submitted,
                     api_key,
@@ -1682,7 +2000,7 @@ def main() -> int:
                     ),
                 }
             else:
-                current.setdefault("id", args.task_id)
+                current["id"] = args.task_id
                 result = wait_for_task(
                     current,
                     api_key,
@@ -1700,7 +2018,11 @@ def main() -> int:
         if args.command == "lyrics":
             print(_format_lyrics(result))
         else:
-            print(_format_song(result))
+            print(
+                _format_song(
+                    result, timing_requested=getattr(args, "lyric_timing", False)
+                )
+            )
     else:
         payload = (
             _normalize_lyrics(result)

@@ -1,12 +1,12 @@
 {
   "name": "yinchao-ai-music",
-  "version": "1.7.0",
-  "description": "Generate complete AI songs, instrumentals, and BGM, turn lyrics or images into music, and create from reference audio with YinChao v4.5.",
+  "version": "1.8.0",
+  "description": "Generate complete AI songs, instrumentals, and BGM, turn lyrics or images into music, and create from reference audio with YinChao v5.0.",
   "skills": "./skills/",
   "interface": {
     "displayName": "音潮 AI 音乐创作",
     "shortDescription": "生成完整 AI 歌曲、纯音乐、BGM、看图写歌、歌词谱曲和参考音频创作",
-    "longDescription": "音潮（YinChao）AI 音乐创作插件：使用 v4.5 统一创作接口，根据文字、歌词或图片生成可播放的完整歌曲与纯音乐/BGM，支持曲风、情绪、乐器、语言、声部、歌名及参考音频创作，也支持纯歌词创作。",
+    "longDescription": "用音潮（YinChao）v5.0 将文字、歌词或图片变成完整歌曲、纯音乐或 BGM。支持中文曲风和乐器标签、参考音频创作与纯歌词创作。人声歌曲可选用已有音色和逐字歌词。",
     "developerName": "音潮涌现（上海）智能科技有限公司",
     "category": "Music",
     "capabilities": ["Interactive", "Write"],

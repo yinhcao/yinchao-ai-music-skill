@@ -1,6 +1,6 @@
 interface:
   display_name: "音潮 AI 音乐创作"
-  short_description: "生成完整 AI 歌曲、纯音乐、BGM、歌词谱曲、参考音频创作与纯歌词创作"
+  short_description: "用音潮 v5.0 写歌、为原词谱曲、看图配乐，或参考已有作品创作新歌"
   icon_small: "assets/yinchao-logo.png"
   icon_large: "assets/yinchao-logo.png"
   brand_color: "#515CE8"

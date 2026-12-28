@@ -59,15 +59,20 @@ dsh plugin --profile web remove yinchao-ai-music
 
 ## 能做什么
 
-- 使用 YinChao v4.5 统一创作接口（`create`）生成完整歌曲与纯音乐 / BGM
-- 支持歌名、写词模式（完整 / 片段）、语言、演唱声部以及曲风、情绪、乐器标签控制
+- 使用 YinChao v5.0 统一创作接口（`create`）生成完整歌曲与纯音乐 / BGM
+- 支持歌名、写词模式（完整 / 片段）、语言和主唱选择，曲风与乐器可直接使用中文标签
 - 支持看图写歌 / 看图配乐（本地 JPG/PNG/WebP ≤10MB 或公网图片链接）
 - 把已有歌词谱曲并演唱，默认保留原文
-- 支持 v4.5 参考音频创作（人声或纯音乐，支持本地 MP3/WAV ≤100MB、公网音频链接或音潮歌曲 ID）
+- 支持 v5.0 参考音频创作（人声或纯音乐，支持本地 MP3/WAV ≤100MB、公网音频链接或音潮歌曲 ID）
 - 仅在用户明确要求时单独创作歌名和歌词
-- 在长任务中保留任务 ID，避免中断后重复提交
+- 在长任务中保留任务 ID，避免中断后重复提交。可指定已完成的版本作为下一首的参考
+- 通用 Skill 的人声创作可按需使用已有音色、获取逐字歌词 JSON
 
-统一创作接口使用 YinChao v4.5，支持最多 3000 字符提示词和 5000 字符歌词。用户只说“写歌”时，Skill 默认生成两个完整歌曲版本；要求“纯音乐”“BGM”“无人声”或“伴奏”时添加 `--instrumental`；只有明确要求“只写歌词”时才不生成音频。旧的 `song`、`instrumental` 和 v3.5 `reference` 子命令继续保留兼容。
+统一创作接口使用 YinChao v5.0，支持最多 3000 字符提示词和 5000 字符歌词。用户只说“写歌”时，Skill 默认生成两个完整歌曲版本；要求“纯音乐”“BGM”“无人声”或“伴奏”时添加 `--instrumental`；只有明确要求“只写歌词”时才不生成音频。
+
+v5.0 支持最多 3 个不同曲风和 4 件不同乐器。主唱可选 `male`、`female`、`child` 或男声、女声、童声。情绪写进 `--prompt`。脚本会转换旧标签并去重，在长度允许时将旧 `--mood` 和额外描述补入提示词，不截断原提示词。自填歌词要在段落标签外保留唱词。
+
+旧命令 `song`、`instrumental` 和 `reference` 都通过 `POST /api/v1/song/create` 提交。本地音频和公网音频均使用 `upload_type=audio` 上传，默认时长 15 秒至 10 分钟，已有文件可直接传 `--audio-upload-id`。相似度档位已下线，请移除 `--similarity`，改用 `--prompt` 描述要保留的风格、节奏或配器。
 
 平台已下线歌曲扩写/续写；旧 `extend` 命令只返回下线提示，不上传文件或提交任务。已有任务可继续用 `status` 查询。
 
@@ -161,10 +166,10 @@ dsh web
 ```bash
 python3 skills/yinchao-ai-music/scripts/yinchao_music.py create \
   --prompt "温暖的中文民谣，木吉他，轻柔男声" \
-  --genre "folk" \
-  --instruments "acoustic guitar" \
+  --genre "民谣" \
+  --instruments "木吉他" \
   --language "mandarin" \
-  --gender "Male"
+  --gender "男声"
 ```
 
 生成纯音乐：
@@ -176,7 +181,20 @@ python3 skills/yinchao-ai-music/scripts/yinchao_music.py create \
   --instruments "acoustic guitar"
 ```
 
-脚本默认输出适合 Agent 和工作流消费的精简 JSON；添加 `--human` 可输出歌名、试听地址和可用的歌词。
+脚本默认输出精简 JSON。使用 `--human` 可查看歌名、试听地址、歌曲 ID 和可用的歌词。用 `--audio-id` 传入某一版的 `songs[].song_id` 可直接参考该版，无需再次上传。纯音乐可以只传参考音频，人声歌曲还需提示词、歌词或图片。
+
+使用 `--no-wait` 时，脚本立即返回任务 ID 和提交时已有的结果，包括失败或取消的版本。若查询时断线，保留任务 ID，用 `status --task-id "任务 ID"` 继续查询。若提交结果不明且未取得任务 ID，先核对平台任务记录，避免重复计费。
+
+### 通用 Skill 的可选人声功能
+
+用 `create --timbre-id` 指定本账号已有且获准使用的音色 UUID，可同时使用参考音频。需要新歌的逐字歌词时添加 `--lyric-timing`，两者默认关闭，均不适用于纯音乐。
+
+```bash
+python3 skills/yinchao-ai-music/scripts/yinchao_music.py create \
+  --prompt "普通话民谣，主题是重逢" --lyric-timing --n 1
+```
+
+歌曲完成后，若 `lyric_timing_status` 为 `ready`，使用该版的 `lyric_timing_url` 下载逐字歌词 JSON。打轴失败仍可获取成品音频和普通歌词。
 
 ## 安全与许可
 

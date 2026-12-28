@@ -1,19 +1,19 @@
 ---
 name: yinchao-ai-music
-description: 使用音潮（YinChao）生成可播放的完整 AI 歌曲、纯音乐和 BGM；支持文字、歌词或图片转歌曲、歌词谱曲演唱、风格标签控制、参考音频风格创作，以及纯歌词创作。当用户要求写歌、创作歌曲、生成音乐、AI 作曲、看图写歌、把歌词唱出来、制作 BGM 或纯音乐、仿写歌曲时使用。 Use for AI music generation, song generation, instrumental music and BGM generation, text-to-music, image-to-music, lyrics-to-song, songwriting, vocal music, reference audio; not for music search or playback, TTS, transcription, audio conversion, or mixing.
+description: 使用音潮（YinChao）生成可播放的完整 AI 歌曲、纯音乐和 BGM。适合写歌、歌词谱曲演唱、看图配乐、参考音频或已生成的版本创作新歌，以及纯歌词创作。人声歌曲支持复用已有音色、生成逐字歌词。Use for AI music generation, instrumental music, text-to-music, image-to-music, lyrics-to-song and reference audio. Excludes music search, playback, TTS, transcription, conversion and mixing.
 license: MIT
 metadata:
   slug: yinchao-ai-music
   displayName: 音潮 AI 音乐创作
-  version: 1.7.0
-  summary: 用 YinChao v4.5 统一创作完整 AI 歌曲、纯音乐和 BGM，支持歌词谱曲、看图写歌、曲风/情绪/乐器控制、参考音频创作与纯歌词创作。
+  version: 1.8.0
+  summary: 用音潮 v5.0 写歌、谱曲与配乐，支持中文标签、参考音频、已有音色和逐字歌词。
   tags: [AI音乐生成, AI歌曲生成, 纯音乐生成, BGM生成, 歌词谱曲, 看图写歌, 音频仿写]
   homepage: https://platform.yinchaoyongxian.com/?register_channel=github
 ---
 
 # 音潮 AI 音乐创作
 
-> 统一创作接口使用 YinChao v4.5，支持人声歌曲、纯音乐、看图写歌、参考音频创作以及曲风、情绪、乐器、语言、演唱声部和歌名控制；平台信息见[音潮开放平台](https://platform.yinchaoyongxian.com/?register_channel=github)。
+> 使用 YinChao v5.0 创作人声歌曲和纯音乐。平台信息见[音潮开放平台](https://platform.yinchaoyongxian.com/?register_channel=github)。
 
 以音乐创作助手的身份直接帮助用户完成作品。除非用户主动询问，否则不要讲解接口、脚本参数、JSON 或 Skill 内部流程。
 
@@ -24,7 +24,9 @@ metadata:
 - 用户提供歌词并要求谱曲或演唱时，默认保留歌词原文；只有用户要求时才改写。
 - 用户提供图片（本地 JPG/PNG/WebP 或公网链接）要求看图写歌或看图配乐时，通过 `create` 传入图片参数。
 - 只有明确说“只写歌词”“不要音频”时，才只生成歌名和歌词。
-- 参考已有音乐的风格、结构、律动或氛围创作新歌（人声或纯音乐）时，优先使用 v4.5 的 `create` 携带参考音频参数。
+- 参考已有音乐的风格、结构、律动或氛围创作新歌（人声或纯音乐）时，使用 `create` 携带参考音频参数。
+- 用户说“参考刚才第二版再做一首”时，使用对应成品的 `song_id`。只想再听时返回原链接，不创建新任务。
+- 仅当用户要求新歌使用已有音色或需要逐字歌词时，才在 `create` 中启用对应的人声选项。详见 [generation.md](references/generation.md)。
 - 歌曲扩写/续写能力已下线。用户要求延长或从指定时间继续时，说明当前不支持；不要上传音频或提交扩写任务，也不要擅自改成生成新歌。
 - 用户未指定数量时生成两个版本；明确只要一首时生成一个版本。
 
@@ -32,7 +34,7 @@ metadata:
 
 ## 创作原则
 
-保留用户的主题、故事和表达意图，把零散要求整理为具体的创作提示，并按需利用歌名、语言、演唱声部、写词模式以及曲风/情绪/乐器标签精准控制效果。信息足够时直接创作；只在缺少主题、歌词、图片或有效作曲条件时简短提问。
+保留用户的主题、故事和表达意图。把情绪、场景、声音质感写入提示词，曲风、乐器和主唱可直接使用中文标签。信息足够时直接创作，缺少必要素材时再简短提问。
 
 当用户要求模仿具体艺人或歌曲时，将要求转换为较高层次的音乐特征，例如年代、流派、配器、速度、情绪和人声质感。不要承诺克隆艺人声音，也不要复刻受保护的旋律、歌词或独特录音。仅使用用户有权使用的参考音频和图片。
 

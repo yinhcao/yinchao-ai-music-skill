@@ -45,7 +45,8 @@ function registerMusicTool(ctx) {
   ctx.tools.register(defineTool({
     name: 'yinchao_music',
     description:
-      '通过音潮开放平台创作歌曲、纯音乐或歌词，支持图片、风格标签与参考音频。'
+      '通过音潮 v5.0 创作歌曲、纯音乐或歌词，支持图片、中文标签与参考音频。'
+      + '人声歌曲可用 create 指定已有音色或请求逐字歌词。'
       + 'API Key 由 DeepSeek Harness 凭据系统提供，绝不能放入工具参数。',
     parameters: {
       action: {
